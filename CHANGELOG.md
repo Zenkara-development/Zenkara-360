@@ -15,6 +15,12 @@ This adds the `schedules` table and the `phone` / `notify_number` columns descri
 
 ---
 
+## Deploy: automatic on every push to main
+
+- Pushing to `main` now builds the app on GitHub and deploys it to https://360.zenkara.in (workflow `.github/workflows/deploy.yml`).
+- The server backs up the current version and the database (when migrations are pending) before switching, and rolls back by itself if the health check fails.
+- How it works, the server setup and manual rollback: `deploy/AUTO-DEPLOY.md`.
+
 ## Attendance: late-arrival warnings
 
 - New switch per policy group in HR Settings → Attendance Policies. Off by default, so existing groups keep working as before.
