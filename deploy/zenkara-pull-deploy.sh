@@ -99,7 +99,7 @@ tar -xzf "$WORK/client-dist.tar.gz" -C "$APP/client"
 test -f "$APP/server/dist/index.js"
 test -f "$APP/client/dist/index.html"
 
-# Served at /deployed.txt so CI (and you) can see what is actually
+# Served at /zenkara/deployed.txt so CI (and you) can see what is actually
 # live, rather than what was merely published.
 echo "$WANT" > "$APP/client/dist/deployed.txt"
 

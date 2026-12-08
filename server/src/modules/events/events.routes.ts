@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
 import { sseManager, SSEEvent } from '../../utils/sse';
+import { verifyAccessToken } from '../../utils/tokens';
 
 const router = Router();
 
@@ -12,7 +12,9 @@ router.get('/stream', (req: Request, res: Response) => {
 
   let payload: { id: string; orgId: string; role: string };
   try {
-    payload = jwt.verify(token, process.env.JWT_SECRET!) as any;
+    // Staff access tokens only — a portal session or OAuth state token must
+    // not subscribe to an org's live event stream.
+    payload = verifyAccessToken(token);
   } catch {
     return res.status(401).json({ error: 'Invalid token' });
   }

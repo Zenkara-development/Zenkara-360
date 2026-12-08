@@ -4,6 +4,7 @@ import { prisma } from '../../utils/prisma';
 import { AuthRequest } from '../../middleware/authenticate';
 import { AppError } from '../../middleware/errorHandler';
 import { runSyncNow } from '../../utils/customModuleSync';
+import { assertPublicHttpUrl } from '../../utils/ssrfGuard';
 
 const SyncConfigSchema = z.object({
   url: z.string().url(),
@@ -36,6 +37,8 @@ export async function upsertSyncConfig(req: AuthRequest, res: Response, next: Ne
   try {
     const module_ = await assertModuleInOrg(req.params.id, req.user!.orgId);
     const data = SyncConfigSchema.parse(req.body);
+    // Reject internal / cloud-metadata URLs up front (re-checked on every run).
+    try { await assertPublicHttpUrl(data.url); } catch (e: any) { throw new AppError(400, e.message); }
     // Every mapped fieldKey must be a real field on this module — otherwise
     // synced data would validate against fields that don't exist and
     // silently vanish (validateRecordData only keeps known fieldKeys).

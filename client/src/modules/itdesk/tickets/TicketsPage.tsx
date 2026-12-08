@@ -50,7 +50,7 @@ const FILING_TABS = [
   { key: 'contact' as const, label: 'A contact' },
 ];
 
-function TicketForm({ categories, users, contacts, canFileOnBehalf, canPickContact, onSubmit, onCancel, loading, initialValues }: any) {
+function TicketForm({ categories, users, contacts, canFileOnBehalf, canPickContact, onSubmit, loading, initialValues }: any) {
   const [form, setForm] = useState({ title: '', body: '', categoryId: '', priority: 'MEDIUM', departmentId: '', ...initialValues });
   // Which department the request is raised to — the HR Org Structure list
   // (GET /hr/org/departments is ALL_USERS, so employees can pick too). Orgs
@@ -103,34 +103,38 @@ function TicketForm({ categories, users, contacts, canFileOnBehalf, canPickConta
           if (t.customFieldValues) setCustomValues(p => ({ ...p, ...t.customFieldValues as Record<string, string> }));
         }}
       />
-      {/* Two columns, as in the reference "Add" forms: who / what / how
-          urgent on the left, the long description on the right. */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-4">
-        <div className="space-y-4 min-w-0">
-          {canFileOnBehalf && (
-            <Field label="Filing for">
-              <Tabs
-                aria-label="Filing For"
-                variant="pill"
-                className="mb-2"
-                value={requesterMode}
-                onChange={setRequesterMode}
-                /* "A contact" needs the CRM contact list to pick from, and
-                   /crm/contacts is CRM_STAFF-only — an IT agent or manager would
-                   get an empty picker backed by a refused request, so the tab is
-                   simply not offered to them. */
-                items={canPickContact ? FILING_TABS : FILING_TABS.filter(t => t.key !== 'contact')}
-              />
-              {requesterMode === 'user' && (
-                <SearchableSelect ariaLabel="Teammate" value={requesterId} onChange={setRequesterId} required
-                  options={(users ?? []).map((u: any) => ({ value: u.id, label: u.name }))} placeholder="— select a teammate —" />
-              )}
-              {requesterMode === 'contact' && (
-                <SearchableSelect ariaLabel="Contact" value={contactId} onChange={setContactId} required
-                  options={(contacts ?? []).map((c: any) => ({ value: c.id, label: c.name }))} placeholder="— select a contact —" />
-              )}
-            </Field>
+      {canFileOnBehalf && (
+        <div className="form-section">
+          <p className="form-section-title">Filing For</p>
+          <Tabs
+            aria-label="Filing For"
+            variant="pill"
+            className="mb-3"
+            value={requesterMode}
+            onChange={setRequesterMode}
+            /* "A contact" needs the CRM contact list to pick from, and
+               /crm/contacts is CRM_STAFF-only — an IT agent or manager would
+               get an empty picker backed by a refused request, so the tab is
+               simply not offered to them. */
+            items={canPickContact ? FILING_TABS : FILING_TABS.filter(t => t.key !== 'contact')}
+          />
+          {requesterMode === 'user' && (
+            <SearchableSelect ariaLabel="Teammate" value={requesterId} onChange={setRequesterId} required
+              options={(users ?? []).map((u: any) => ({ value: u.id, label: u.name }))} placeholder="— select a teammate —" />
           )}
+          {requesterMode === 'contact' && (
+            <SearchableSelect ariaLabel="Contact" value={contactId} onChange={setContactId} required
+              options={(contacts ?? []).map((c: any) => ({ value: c.id, label: c.name }))} placeholder="— select a contact —" />
+          )}
+        </div>
+      )}
+      <div className="form-section">
+        <p className="form-section-title">{singular} Details</p>
+        <div className="space-y-4">
+          {/* aria-label stays "Title" (fieldLabel falls back to it when
+              unset) so getByLabel(/title/i) etc. across the e2e suite
+              keeps matching for the seeded test org, which never sets
+              labelOverrides. */}
           <Field label={fieldLabel('ticket', 'title', 'Title')} required>
             <Input aria-label={fieldLabel('ticket', 'title', 'Title')} required value={form.title} onChange={f('title')} placeholder="Brief description of the issue" />
             <AiNote id="ticket.duplicate" className="mt-1.5" />
@@ -151,26 +155,13 @@ function TicketForm({ categories, users, contacts, canFileOnBehalf, canPickConta
               </Alert>
             )}
           </Field>
-          <Field label="Category">
-            <SearchableSelect ariaLabel="Category" value={form.categoryId} onChange={val => setForm((p: any) => ({ ...p, categoryId: val }))} options={(categories ?? []).map((c: any) => ({ value: c.id, label: c.name }))} />
-          </Field>
-          <Field label={fieldLabel('ticket', 'priority', 'Priority')}>
-            <SearchableSelect ariaLabel={fieldLabel('ticket', 'priority', 'Priority')} value={form.priority} onChange={val => setForm((p: any) => ({ ...p, priority: val }))} required options={PRIORITIES.map(p => ({ value: p, label: p.charAt(0) + p.slice(1).toLowerCase() }))} />
-          </Field>
-          {departmentOptions.length > 0 && (
-            <Field label="Department" hint="Which department this request is raised to.">
-              <SearchableSelect ariaLabel="Department" value={form.departmentId} onChange={val => setForm((p: any) => ({ ...p, departmentId: val }))} options={departmentOptions} placeholder="— none —" />
-            </Field>
-          )}
-        </div>
-        <div className="space-y-4 min-w-0">
           <Field label={fieldLabel('ticket', 'description', 'Description')} required>
             <RichTextEditor
               ariaLabel={fieldLabel('ticket', 'description', 'Description')}
               value={form.body}
               onChange={html => setForm((p: any) => ({ ...p, body: html }))}
               placeholder="Provide details about the issue, steps to reproduce, expected vs actual behaviour…"
-              minHeight={220}
+              minHeight={96}
             />
           </Field>
           {(kbSuggestions.data?.length ?? 0) > 0 && (
@@ -211,6 +202,22 @@ function TicketForm({ categories, users, contacts, canFileOnBehalf, canPickConta
           )}
         </div>
       </div>
+      <div className="form-section">
+        <p className="form-section-title">Classification</p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field label="Category">
+            <SearchableSelect ariaLabel="Category" value={form.categoryId} onChange={val => setForm((p: any) => ({ ...p, categoryId: val }))} options={(categories ?? []).map((c: any) => ({ value: c.id, label: c.name }))} />
+          </Field>
+          <Field label={fieldLabel('ticket', 'priority', 'Priority')}>
+            <SearchableSelect ariaLabel={fieldLabel('ticket', 'priority', 'Priority')} value={form.priority} onChange={val => setForm((p: any) => ({ ...p, priority: val }))} required options={PRIORITIES.map(p => ({ value: p, label: p.charAt(0) + p.slice(1).toLowerCase() }))} />
+          </Field>
+          {departmentOptions.length > 0 && (
+            <Field label="Department" hint="Which department this request is raised to.">
+              <SearchableSelect ariaLabel="Department" value={form.departmentId} onChange={val => setForm((p: any) => ({ ...p, departmentId: val }))} options={departmentOptions} placeholder="— none —" />
+            </Field>
+          )}
+        </div>
+      </div>
       <CustomFieldsFormFields
         entityType="TICKET"
         values={customValues}
@@ -219,10 +226,7 @@ function TicketForm({ categories, users, contacts, canFileOnBehalf, canPickConta
         // defaults always apply here.
         isNew
       />
-      <div className="flex justify-end gap-2 pt-4 border-t border-line-subtle">
-        {onCancel && <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>}
-        <Button type="submit" loading={loading}>Submit {singular}</Button>
-      </div>
+      <div className="flex justify-end pt-2"><Button type="submit" loading={loading}>Submit {singular}</Button></div>
     </form>
   );
 }
@@ -906,8 +910,8 @@ export function TicketsPage() {
           </Card>
         )}
 
-      <Modal open={createModal} onClose={() => setCreateModal(false)} title={`Add ${singular}`} subtitle="Raise a request for the IT desk." size="xl">
-        <TicketForm categories={categories} users={users} contacts={contacts} canFileOnBehalf={canFileOnBehalf} canPickContact={canPickContact} loading={create.isPending} onCancel={() => setCreateModal(false)}
+      <Modal open={createModal} onClose={() => setCreateModal(false)} title={`Submit New ${singular}`} size="lg">
+        <TicketForm categories={categories} users={users} contacts={contacts} canFileOnBehalf={canFileOnBehalf} canPickContact={canPickContact} loading={create.isPending}
           initialValues={aiPrefill}
           onSubmit={async (form: any) => {
             const { __customFieldValues, ...rest } = form;

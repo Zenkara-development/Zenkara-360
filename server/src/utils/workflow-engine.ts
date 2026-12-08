@@ -1,5 +1,6 @@
 import { prisma } from './prisma';
 import crypto from 'crypto';
+import { assertPublicHttpUrl } from './ssrfGuard';
 import { sendWhatsApp } from './whatsapp';
 import { resolveRecipientPhone } from './notification-recipient';
 import { scoreLead, pickAssignment } from './ai';
@@ -79,6 +80,9 @@ async function postWebhookWithRetry(
 ): Promise<string> {
   const blocked = isBlockedWebhookHost(url);
   if (blocked) return `Webhook skipped — target ${blocked}`;
+  // The hostname check above can't see where a DNS name actually points
+  // (e.g. a *.nip.io name resolving to 169.254.169.254) — resolve and check.
+  try { await assertPublicHttpUrl(url); } catch (e: any) { return `Webhook skipped — ${e.message}`; }
 
   const body = JSON.stringify(payload);
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -107,7 +111,12 @@ async function postWebhookWithRetry(
         headers: { ...headers, 'X-Webhook-Attempt': String(attempt) },
         body,
         signal: AbortSignal.timeout(10_000),
+        // Don't let a public endpoint 302 us onto an internal address.
+        redirect: 'manual',
       });
+      if (res.status >= 300 && res.status < 400) {
+        return `Webhook to ${url} not delivered — it redirected (HTTP ${res.status}); use the final URL`;
+      }
       if (res.ok) {
         return attempt === 1 ? `Webhook sent to ${url}` : `Webhook sent to ${url} (succeeded on attempt ${attempt})`;
       }

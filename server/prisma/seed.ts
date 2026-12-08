@@ -8,7 +8,6 @@
  * reset) without shelling out to this script.
  */
 
-import 'dotenv/config'; // SEED_* logins come from server/.env
 import { seedAllDemoOrgs } from '../src/utils/seedDemoData';
 import { prisma } from '../src/utils/prisma';
 

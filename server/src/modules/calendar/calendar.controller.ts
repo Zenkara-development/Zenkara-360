@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import { signState, verifyState } from '../../utils/tokens';
 import { prisma } from '../../utils/prisma';
 import { AuthRequest } from '../../middleware/authenticate';
 import { AppError } from '../../middleware/errorHandler';
@@ -34,7 +34,7 @@ export async function getOAuthUrl(req: AuthRequest, res: Response, next: NextFun
     // Short-lived signed state carrying the requesting user's id — Google's
     // redirect back to /callback below has no Authorization header, so this
     // is how we know who to attach the resulting tokens to.
-    const state = jwt.sign({ userId: req.user!.id }, process.env.JWT_SECRET!, { expiresIn: '10m' });
+    const state = signState('calendar_state', { userId: req.user!.id });
     res.json({ url: buildCalendarAuthUrl(state) });
   } catch (err) { next(err); }
 }
@@ -46,7 +46,7 @@ export async function oauthCallback(req: Request, res: Response) {
     if (error) return res.redirect(`${FRONTEND_URL}/profile?calendar=error&reason=${encodeURIComponent(error)}`);
     if (!code || !state) return res.redirect(`${FRONTEND_URL}/profile?calendar=error`);
 
-    const { userId } = jwt.verify(state, process.env.JWT_SECRET!) as { userId: string };
+    const { userId } = verifyState<{ userId: string }>('calendar_state', state);
     const tokens = await exchangeCodeForTokens(code);
 
     await prisma.calendarConnection.upsert({

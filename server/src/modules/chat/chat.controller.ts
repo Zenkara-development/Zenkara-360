@@ -229,7 +229,7 @@ async function handleAiMention(
     }
     try {
       const parsed = def.schema.parse(plan.params);
-      const result = await def.handler(parsed, { orgId, userId: user.id });
+      const result = await def.handler(parsed, { orgId, userId: user.id, user: { id: user.id, role: user.role, email: '', orgId } });
       await prisma.chatThread.update({ where: { id: thread.id }, data: { pendingPlan: null as any, pendingPlanBy: null } });
       return postAssistantMessage(orgId, thread, `✅ ${result.summary}`);
     } catch (err: any) {
@@ -245,7 +245,7 @@ async function handleAiMention(
   // Fresh request: route it like a copilot turn.
   const route = await routeChatTurn([{ role: 'user', content: command }]);
   if (route.mode === 'action' && route.command) {
-    const plan = await buildActionPlanForOrg(orgId, user.role, route.command.slice(0, 500));
+    const plan = await buildActionPlanForOrg(orgId, user.role, route.command.slice(0, 500), { id: user.id, role: user.role, email: '', orgId });
     if (!plan.action) {
       return postAssistantMessage(orgId, thread, plan.explanation ? `I couldn’t set that up: ${plan.explanation}` : 'I couldn’t match that to an action I can run.');
     }

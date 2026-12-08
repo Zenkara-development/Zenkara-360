@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { DesignationSelect } from './DesignationSelect';
 import {
   useEmployees,
   useEmployee,
@@ -8,16 +9,23 @@ import {
   useCreateEmployee,
   useRecordExit,
   useOrgChart,
+  useConfirmEmployee,
+  useWithdrawExit,
+  useEmployeeHistory,
   type Employee,
-  type OrgChartNode,
 } from '../../api/people';
+import { EmployeeEditModal } from './EmployeeEditModal';
 import {
-  PageHeader, PageBody, Toolbar, Card, PastelStatCard, Tabs, Button, IconButton, Modal, Badge, StatusBadge,
-  EmptyState, SearchInput, Avatar, Field, Input, Select, Textarea, FormGrid, FormError,
+  PageHeader, PageBody, Toolbar, Card, PastelStatCard, Tabs, Button, Modal, Badge, StatusBadge,
+  EmptyState, SearchInput, Avatar, Field, Input, Select, Textarea, FormGrid, FormError, SearchableSelect,
   SkeletonTable, SkeletonCard, type BadgeProps,
 } from '../../shared/components';
-import { Users, Plus, Network, LogOut, Building2, Mail, Phone, Shield, Briefcase, CalendarDays, BellRing, Layers } from 'lucide-react';
+import { Users, Plus, Network, LogOut, Building2, Mail, Phone, Shield, Briefcase, CalendarDays, BellRing, Layers, Pencil, BadgeCheck, Undo2, History } from 'lucide-react';
 import { useFormat } from '../../hooks/useFormat';
+import { useAuth } from '../../contexts/AuthContext';
+import { useOrgWide } from '../../api/work';
+import { EmployeeAttendanceHistory } from './attendance/EmployeeAttendanceHistory';
+import { OrgTree } from './OrgTree';
 
 /**
  * Employee directory + org chart.
@@ -62,27 +70,53 @@ function ProfileField({ label, value, mono = false }: { label: string; value?: s
 
 // ─── Detail ───────────────────────────────────────────────────────────────────
 
-function EmployeeDetail({ id, onClose }: { id: string | null; onClose: () => void }) {
+export function EmployeeDetail({ id, onClose, canManage = false }: { id: string | null; onClose: () => void; canManage?: boolean }) {
   const { data: employee, isLoading } = useEmployee(id ?? undefined);
   const [exitOpen, setExitOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const withdraw = useWithdrawExit();
   const fmt = useFormat();
 
   if (!id) return null;
+  const status = employee?.employmentStatus;
 
   return (
     <>
       <Modal
-        open={!!id && !exitOpen}
+        open={!!id && !exitOpen && !editOpen && !confirmOpen}
         onClose={onClose}
         title="Employee profile"
         subtitle={employee?.employeeCode}
         icon={<Users size={16} />}
         size="xl"
         footer={
-          employee && employee.employmentStatus !== 'EXITED' ? (
-            <Button variant="secondary" icon={<LogOut size={13} />} onClick={() => setExitOpen(true)}>
-              Record exit
-            </Button>
+          canManage && employee ? (
+            <>
+              {actionError && <span className="mr-auto text-[12px] text-danger">{actionError}</span>}
+              {status === 'NOTICE_PERIOD' && (
+                <Button
+                  variant="secondary"
+                  icon={<Undo2 size={13} />}
+                  loading={withdraw.isPending}
+                  onClick={() => { setActionError(''); withdraw.mutate(employee.id, { onError: (e: any) => setActionError(e?.response?.data?.error || 'Could not withdraw the exit.') }); }}
+                >
+                  Withdraw exit
+                </Button>
+              )}
+              {status !== 'EXITED' && status !== 'NOTICE_PERIOD' && (
+                <Button variant="secondary" icon={<LogOut size={13} />} onClick={() => setExitOpen(true)}>
+                  Record exit
+                </Button>
+              )}
+              {status === 'PROBATION' && (
+                <Button variant="secondary" icon={<BadgeCheck size={13} />} onClick={() => setConfirmOpen(true)}>
+                  Confirm employee
+                </Button>
+              )}
+              <Button icon={<Pencil size={13} />} onClick={() => setEditOpen(true)}>Edit</Button>
+            </>
           ) : undefined
         }
       >
@@ -138,18 +172,51 @@ function EmployeeDetail({ id, onClose }: { id: string | null; onClose: () => voi
                 <ProfileField label="Department" value={employee.department?.name} />
                 <ProfileField label="Reports to" value={employee.manager?.displayName} />
                 <ProfileField label="Joined" value={employee.joiningDate ? fmt.date(employee.joiningDate) : null} />
-                <ProfileField label="Cost centre" value={employee.costCenter} />
                 <ProfileField
-                  label="Last working day"
-                  value={employee.lastWorkingDate ? fmt.date(employee.lastWorkingDate) : null}
+                  label={employee.confirmationDate ? 'Confirmed' : 'Probation ends'}
+                  value={employee.confirmationDate ? fmt.date(employee.confirmationDate) : employee.probationEndDate ? fmt.date(employee.probationEndDate) : null}
                 />
+                <ProfileField label="Cost centre" value={employee.costCenter} />
+                {(employee.lastWorkingDate || employee.resignationDate) && (
+                  <>
+                    <ProfileField label="Resigned on" value={employee.resignationDate ? fmt.date(employee.resignationDate) : null} />
+                    <ProfileField label="Last working day" value={employee.lastWorkingDate ? fmt.date(employee.lastWorkingDate) : null} />
+                    <ProfileField label="Exit type" value={employee.exitType ? employee.exitType.replace(/_/g, ' ').toLowerCase() : null} />
+                  </>
+                )}
               </div>
+              {status === 'PROBATION' && employee.probationEndDate && employee.probationEndDate.slice(0, 10) < new Date().toISOString().slice(0, 10) && (
+                <p className="text-[12px] text-warning mt-2">Probation ended on {fmt.date(employee.probationEndDate)} — confirm them or extend the date.</p>
+              )}
             </div>
+
+            {/* ── Personal ── */}
+            {(employee.dateOfBirth || employee.gender || employee.bloodGroup || employee.personalEmail || employee.city || employee.addressLine1) && (
+              <div>
+                <ProfileSectionTitle>Personal</ProfileSectionTitle>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-3">
+                  <ProfileField label="Date of birth" value={employee.dateOfBirth ? (employee.dateOfBirth.includes('•') ? employee.dateOfBirth : fmt.date(employee.dateOfBirth)) : null} />
+                  <ProfileField label="Gender" value={employee.gender} />
+                  <ProfileField label="Blood group" value={employee.bloodGroup} />
+                  <ProfileField label="Personal email" value={employee.personalEmail} />
+                  <ProfileField label="Alternate phone" value={employee.alternatePhone} />
+                  <ProfileField label="Address" value={[employee.addressLine1, employee.addressLine2, employee.city, employee.state, employee.postalCode].filter(Boolean).join(', ') || null} />
+                </div>
+              </div>
+            )}
+
+            {/* ── Attendance, day by day ── */}
+            {employee.user?.id && (
+              <div>
+                <ProfileSectionTitle>Attendance history</ProfileSectionTitle>
+                <EmployeeAttendanceHistory userId={employee.user.id} />
+              </div>
+            )}
 
             {/* Sensitive block. Absent fields mean the permission layer removed
                 them; masked values mean it masked them. Both are correct to
                 render as-is. */}
-            {(employee.bankAccountNumber || employee.taxId || employee.nationalId) && (
+            {(employee.bankAccountNumber || employee.taxId || employee.nationalId || employee.socialSecurityId) && (
               <Card tone="sunken" padding="sm" flat>
                 <div className="flex items-center gap-1.5 mb-2.5">
                   <Shield size={12} className="text-fg-subtle" />
@@ -158,8 +225,10 @@ function EmployeeDetail({ id, onClose }: { id: string | null; onClose: () => voi
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-3">
                   <ProfileField label="Bank" value={employee.bankName} />
                   <ProfileField label="Account" value={employee.bankAccountNumber} mono />
-                  <ProfileField label="Tax ID" value={employee.taxId} mono />
-                  <ProfileField label="National ID" value={employee.nationalId} mono />
+                  <ProfileField label="IFSC" value={employee.bankIfsc} mono />
+                  <ProfileField label="PAN" value={employee.taxId} mono />
+                  <ProfileField label="Aadhaar" value={employee.nationalId} mono />
+                  <ProfileField label="UAN (PF)" value={employee.socialSecurityId} mono />
                 </div>
                 <p className="text-[11px] text-fg-subtle mt-2.5">
                   Values shown as •••• are masked by your role's field permissions.
@@ -209,20 +278,96 @@ function EmployeeDetail({ id, onClose }: { id: string | null; onClose: () => voi
                 </div>
               </div>
             )}
+            {canManage && <EmployeeHistory id={employee.id} />}
           </div>
         )}
       </Modal>
 
       <ExitModal employee={employee ?? null} open={exitOpen} onClose={() => setExitOpen(false)} />
+      <EmployeeEditModal employee={employee ?? null} open={editOpen} onClose={() => setEditOpen(false)} />
+      <ConfirmEmployeeModal employee={employee ?? null} open={confirmOpen} onClose={() => setConfirmOpen(false)} />
     </>
+  );
+}
+
+const HISTORY_TITLE: Record<string, string> = {
+  CREATED: 'Record created', JOB_CHANGE: 'Job change', CONFIRMED: 'Confirmed after probation', EXIT: 'Exit recorded',
+  EXIT_WITHDRAWN: 'Exit withdrawn', EXIT_COMPLETED: 'Left (last working day passed)', ASSIGN_ROLE: 'Login role changed', REVOKE_LOGIN: 'Login revoked',
+};
+const showValue = (v: unknown) => (v == null || v === '' ? '—' : String(v).replace(/_/g, ' '));
+
+/** Transfers, promotions, manager changes, confirmation and exit — from the audit log. */
+function EmployeeHistory({ id }: { id: string }) {
+  const { data, isLoading } = useEmployeeHistory(id);
+  const fmt = useFormat();
+  const events = data?.data ?? [];
+  return (
+    <div>
+      <ProfileSectionTitle><span className="inline-flex items-center gap-1"><History size={11} /> History</span></ProfileSectionTitle>
+      {isLoading ? <div className="skeleton h-10 w-full" /> : !events.length ? (
+        <p className="text-[12px] text-fg-subtle">No job changes recorded yet.</p>
+      ) : (
+        <ol className="space-y-2.5 border-l border-line-subtle pl-3">
+          {events.map((e, i) => (
+            <li key={i} className="text-[12.5px]">
+              <p className="text-fg font-medium">{HISTORY_TITLE[e.kind] ?? e.kind}
+                <span className="text-fg-subtle font-normal"> · {fmt.dateTime(e.at)}{e.by ? ` · by ${e.by}` : ''}</span>
+              </p>
+              {e.changes.map(c => (
+                <p key={c.field} className="text-fg-muted">{c.label}: <span className="line-through opacity-70">{showValue(c.from)}</span> → <span className="text-fg">{showValue(c.to)}</span></p>
+              ))}
+              {e.kind === 'EXIT' && e.detail && (
+                <p className="text-fg-muted">{showValue(e.detail.exitType).toLowerCase()}, last working day {e.detail.lastWorkingDate}{e.detail.reportsMovedTo ? ` · ${e.detail.reportCount} report(s) moved to ${e.detail.reportsMovedTo}` : ''}</p>
+              )}
+              {e.kind === 'CONFIRMED' && e.detail?.confirmationDate && <p className="text-fg-muted">Confirmation date {e.detail.confirmationDate}</p>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function ConfirmEmployeeModal({ employee, open, onClose }: { employee: Employee | null; open: boolean; onClose: () => void }) {
+  const confirm = useConfirmEmployee();
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [error, setError] = useState('');
+  if (!employee) return null;
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Confirm ${employee.displayName}`}
+      icon={<BadgeCheck size={16} />}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button loading={confirm.isPending} disabled={!date} onClick={() => {
+            setError('');
+            confirm.mutate({ id: employee.id, confirmationDate: date }, { onSuccess: onClose, onError: (e: any) => setError(e?.response?.data?.error || 'Could not confirm.') });
+          }}>Confirm employee</Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-[12.5px] text-fg-muted">Ends their probation: status becomes Active and the confirmation date is recorded. To extend probation instead, edit the "Probation ends" date.</p>
+        <Field label="Confirmation date"><Input type="date" value={date} onChange={e => setDate(e.target.value)} /></Field>
+        <FormError>{error}</FormError>
+      </div>
+    </Modal>
   );
 }
 
 function ExitModal({ employee, open, onClose }: { employee: Employee | null; open: boolean; onClose: () => void }) {
   const recordExit = useRecordExit();
-  const [form, setForm] = useState({ lastWorkingDate: '', exitType: 'RESIGNATION', exitReason: '' });
+  const { data: people } = useEmployees({ limit: '500' });
+  const [form, setForm] = useState({ resignationDate: '', lastWorkingDate: '', exitType: 'RESIGNATION', exitReason: '', isRehireEligible: true, reassignReportsTo: '' });
   const [error, setError] = useState('');
   if (!employee) return null;
+  const reports = (employee.reports ?? []).length;
+  const managerOptions = (people?.data ?? [])
+    .filter(p => p.id !== employee.id && p.employmentStatus !== 'EXITED')
+    .map(p => ({ value: p.id, label: `${p.displayName}${p.designation ? ` · ${p.designation}` : ''}` }));
 
   return (
     <Modal
@@ -238,11 +383,19 @@ function ExitModal({ employee, open, onClose }: { employee: Employee | null; ope
           <Button
             variant="danger"
             loading={recordExit.isPending}
-            disabled={!form.lastWorkingDate}
+            disabled={!form.lastWorkingDate || (reports > 0 && !form.reassignReportsTo)}
             onClick={() => {
               setError('');
               recordExit.mutate(
-                { id: employee.id, ...form },
+                {
+                  id: employee.id,
+                  lastWorkingDate: form.lastWorkingDate,
+                  exitType: form.exitType,
+                  exitReason: form.exitReason || undefined,
+                  resignationDate: form.resignationDate || null,
+                  isRehireEligible: form.isRehireEligible,
+                  reassignReportsTo: form.reassignReportsTo || null,
+                },
                 {
                   onSuccess: onClose,
                   onError: (err: any) => setError(err?.response?.data?.error || 'Could not record that exit.'),
@@ -257,31 +410,39 @@ function ExitModal({ employee, open, onClose }: { employee: Employee | null; ope
     >
       <div className="space-y-3">
         <p className="text-[12.5px] text-fg-muted">
-          This records the exit and sets the employment status. It does not revoke access, recover assets or reassign
-          their open records — run the offboarding checklist for that.
+          Until the last working day they stay on notice. The day after, they are marked as left, their login is switched off
+          and any department-head or team-lead post they hold is cleared. You can withdraw the exit while they are on notice.
         </p>
-        <Field label="Last working day">
-          <Input
-            type="date"
-            value={form.lastWorkingDate}
-            onChange={e => setForm({ ...form, lastWorkingDate: e.target.value })}
-          />
-        </Field>
-        <Field label="Exit type">
-          <Select value={form.exitType} onChange={e => setForm({ ...form, exitType: e.target.value })}>
-            {['RESIGNATION', 'TERMINATION', 'RETIREMENT', 'END_OF_CONTRACT', 'ABSCONDED'].map(t => (
-              <option key={t} value={t}>
-                {t.replace(/_/g, ' ')}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <FormGrid cols={2}>
+          <Field label="Exit type">
+            <Select value={form.exitType} onChange={e => setForm({ ...form, exitType: e.target.value })}>
+              {['RESIGNATION', 'TERMINATION', 'RETIREMENT', 'END_OF_CONTRACT', 'ABSCONDED'].map(t => (
+                <option key={t} value={t}>
+                  {t.replace(/_/g, ' ')}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Resignation date" hint="Optional">
+            <Input type="date" value={form.resignationDate} onChange={e => setForm({ ...form, resignationDate: e.target.value })} />
+          </Field>
+          <Field label="Last working day">
+            <Input type="date" value={form.lastWorkingDate} onChange={e => setForm({ ...form, lastWorkingDate: e.target.value })} />
+          </Field>
+          <Field label="Eligible for rehire">
+            <Select value={form.isRehireEligible ? 'yes' : 'no'} onChange={e => setForm({ ...form, isRehireEligible: e.target.value === 'yes' })}>
+              <option value="yes">Yes</option>
+              <option value="no">No</option>
+            </Select>
+          </Field>
+        </FormGrid>
+        {reports > 0 && (
+          <Field label={`Move their ${reports} direct report${reports === 1 ? '' : 's'} to`} hint="Leave approvals and team views move to this person">
+            <SearchableSelect value={form.reassignReportsTo} onChange={v => setForm({ ...form, reassignReportsTo: v })} options={managerOptions} placeholder="— choose a new manager —" />
+          </Field>
+        )}
         <Field label="Reason (optional)">
-          <Textarea
-            rows={2}
-            value={form.exitReason}
-            onChange={e => setForm({ ...form, exitReason: e.target.value })}
-          />
+          <Textarea rows={2} value={form.exitReason} onChange={e => setForm({ ...form, exitReason: e.target.value })} />
         </Field>
         <FormError>{error}</FormError>
       </div>
@@ -308,6 +469,7 @@ function NewEmployeeModal({ open, onClose }: { open: boolean; onClose: () => voi
     managerId: '',
     employmentType: 'FULL_TIME',
     joiningDate: '',
+    probationEndDate: '',
   });
 
   const submit = () => {
@@ -319,6 +481,7 @@ function NewEmployeeModal({ open, onClose }: { open: boolean; onClose: () => voi
         locationId: form.locationId || null,
         managerId: form.managerId || null,
         workEmail: form.workEmail || null,
+        probationEndDate: form.probationEndDate || null,
       } as any,
       {
         onSuccess: () => {
@@ -333,6 +496,7 @@ function NewEmployeeModal({ open, onClose }: { open: boolean; onClose: () => voi
             managerId: '',
             employmentType: 'FULL_TIME',
             joiningDate: '',
+            probationEndDate: '',
           });
           onClose();
         },
@@ -374,7 +538,7 @@ function NewEmployeeModal({ open, onClose }: { open: boolean; onClose: () => voi
           <Input value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} />
         </Field>
         <Field label="Designation">
-          <Input value={form.designation} onChange={e => setForm({ ...form, designation: e.target.value })} />
+          <DesignationSelect value={form.designation} onChange={v => setForm({ ...form, designation: v })} />
         </Field>
         <Field label="Joining date">
           <Input
@@ -382,6 +546,9 @@ function NewEmployeeModal({ open, onClose }: { open: boolean; onClose: () => voi
             value={form.joiningDate}
             onChange={e => setForm({ ...form, joiningDate: e.target.value })}
           />
+        </Field>
+        <Field label="Probation ends" hint="Leave empty if they start confirmed">
+          <Input type="date" value={form.probationEndDate} min={form.joiningDate} onChange={e => setForm({ ...form, probationEndDate: e.target.value })} />
         </Field>
         <Field label="Department">
           <Select value={form.departmentId} onChange={e => setForm({ ...form, departmentId: e.target.value })}>
@@ -430,36 +597,7 @@ function NewEmployeeModal({ open, onClose }: { open: boolean; onClose: () => voi
 
 // ─── Org chart ────────────────────────────────────────────────────────────────
 
-function ChartNode({ node, depth = 0 }: { node: OrgChartNode; depth?: number }) {
-  const [open, setOpen] = useState(depth < 2);
-  return (
-    <div className={depth > 0 ? 'ml-5 border-l border-line pl-4' : ''}>
-      <div className="flex items-center gap-2 py-1.5">
-        {node.reports.length > 0 ? (
-          <IconButton
-            size="xs"
-            label={open ? 'Collapse reports' : 'Expand reports'}
-            icon={<span className="text-[10px]">{open ? '▾' : '▸'}</span>}
-            onClick={() => setOpen(v => !v)}
-          />
-        ) : (
-          <span className="w-4" />
-        )}
-        <div className="min-w-0">
-          <p className="text-[13px] font-medium text-fg truncate">{node.displayName}</p>
-          <p className="text-[11px] text-fg-subtle truncate">
-            {node.designation || node.employeeCode}
-            {node.department ? ` · ${node.department.name}` : ''}
-            {node.reports.length ? ` · ${node.reports.length} report${node.reports.length > 1 ? 's' : ''}` : ''}
-          </p>
-        </div>
-      </div>
-      {open && node.reports.map(r => <ChartNode key={r.id} node={r} depth={depth + 1} />)}
-    </div>
-  );
-}
-
-function OrgChartPanel() {
+function OrgChartPanel({ onOpen }: { onOpen?: (id: string) => void }) {
   const { data, isLoading } = useOrgChart();
   if (isLoading) return <SkeletonCard lines={6} />;
   if (!data?.data.length) {
@@ -473,12 +611,7 @@ function OrgChartPanel() {
   }
   return (
     <Card padding="sm">
-      <p className="text-[12px] text-fg-subtle mb-3">
-        {data.total} people · employees with no manager set appear as roots
-      </p>
-      {data.data.map(n => (
-        <ChartNode key={n.id} node={n} />
-      ))}
+      <OrgTree roots={data.data} total={data.total} onOpen={onOpen} />
     </Card>
   );
 }
@@ -492,6 +625,9 @@ export default function EmployeesPage() {
   const [status, setStatus] = useState('');
   const [newOpen, setNewOpen] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
+  // Only people who can add staff (admins, HR) see "Add employee" and the HR counts.
+  const { user: currentUser } = useAuth();
+  const canManagePeople = useOrgWide(currentUser?.role, 'hr.employee.create');
 
   const { data, isLoading } = useEmployees({
     search: search || undefined,
@@ -505,19 +641,19 @@ export default function EmployeesPage() {
   return (
     <div className="flex flex-col h-full">
       <PageHeader
-        title="Employees"
         icon={Users}
+        title="Employees"
         subtitle="The people who work here — separate from logins, so staff without system access are still tracked."
-        actions={
-          <Button icon={<Plus size={15} />} onClick={() => setNewOpen(true)}>
+        actions={canManagePeople ? (
+          <Button size="sm" icon={<Plus size={14} />} onClick={() => setNewOpen(true)}>
             Add employee
           </Button>
-        }
+        ) : undefined}
       />
 
       <div className="flex-1 overflow-auto">
         <PageBody width="full">
-          {stats && (
+          {stats && canManagePeople && (
             <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-4 gap-4">
               {([
                 { label: 'Total',        value: stats.total,                icon: Users,        tone: 'blue' },
@@ -578,7 +714,7 @@ export default function EmployeesPage() {
           </Toolbar>
 
           {tab === 'chart' ? (
-            <OrgChartPanel />
+            <OrgChartPanel onOpen={setDetailId} />
           ) : isLoading ? (
             <SkeletonTable rows={6} />
           ) : !data?.data.length ? (
@@ -586,7 +722,7 @@ export default function EmployeesPage() {
               icon={<Users />}
               title="No employees yet"
               description="Add your first employee, or run the backfill script to create records from your existing users."
-              action={{ label: 'Add employee', onClick: () => setNewOpen(true) }}
+              action={canManagePeople ? { label: 'Add employee', onClick: () => setNewOpen(true) } : undefined}
             />
           ) : (
             <Card padding="none" className="overflow-hidden">
@@ -620,7 +756,7 @@ export default function EmployeesPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {!e.user && <Badge variant="red">No login</Badge>}
+                    {!e.user && <Badge variant="orange">No login</Badge>}
                     <StatusBadge value={e.employmentStatus} map={STATUS_VARIANT} dot />
                     <span className="text-[11px] text-fg-subtle tabular-nums hidden sm:block">
                       {fmt.date(e.joiningDate)}
@@ -634,7 +770,7 @@ export default function EmployeesPage() {
       </div>
 
       <NewEmployeeModal open={newOpen} onClose={() => setNewOpen(false)} />
-      <EmployeeDetail id={detailId} onClose={() => setDetailId(null)} />
+      <EmployeeDetail id={detailId} onClose={() => setDetailId(null)} canManage={canManagePeople} />
     </div>
   );
 }

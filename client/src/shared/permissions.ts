@@ -61,6 +61,8 @@ export const can = {
   /* ── CRM ── */
   readCrm:            (r?: string | null) => inGroup(r, CRM_STAFF),        // /crm/contacts|leads|deals|accounts|pipelines
   readCrmReports:     (r?: string | null) => inGroup(r, CRM_MANAGERS),     // /crm/deals/reports, /analytics/crm
+  // Pipeline totals: managers see the whole org, reps their own deals (server scopes it).
+  readDealSummary:    (r?: string | null) => inGroup(r, CRM_STAFF),        // /crm/deals/reports
   readQuotesInvoices: (r?: string | null) => inGroup(r, CRM_STAFF),        // /quotes, /invoices
   readCampaigns:      (r?: string | null) => inGroup(r, CRM_STAFF),        // /campaigns
 

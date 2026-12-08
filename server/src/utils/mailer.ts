@@ -31,10 +31,7 @@ const nodemailerAttachments = (opts: MailOptions) => opts.attachments?.map(a => 
 // paid Render plan where outbound SMTP isn't blocked. Both are resolved
 // live per-send via getPlatformMailConfig() rather than read once at import
 // time, so a Platform Admin console edit takes effect immediately.
-// Only used for Resend with no RESEND_FROM/SMTP_FROM set — Resend's shared
-// test sender. The SMTP path falls back to the authenticated SMTP_USER instead
-// (Gmail rewrites any other From to that address anyway).
-const DEFAULT_FROM_ADDRESS = 'Zenkara 360 <onboarding@resend.dev>';
+const DEFAULT_FROM_ADDRESS = 'CRM & IT Desk <onboarding@resend.dev>';
 
 async function sendViaResend(opts: MailOptions, apiKey: string, from: string, replyTo?: string): Promise<void> {
   const res = await fetch('https://api.resend.com/emails', {
@@ -184,8 +181,7 @@ async function performSendMail(opts: MailOptions): Promise<void> {
     opts.orgId ? getMailBranding(opts.orgId).catch(() => null) : Promise.resolve(null),
     getPlatformMailConfig(),
   ]);
-  const platformFromAddress = cfg.resendFrom || cfg.smtpFrom
-    || (!cfg.resendApiKey && cfg.smtpUser ? `Zenkara 360 <${cfg.smtpUser}>` : DEFAULT_FROM_ADDRESS);
+  const platformFromAddress = cfg.resendFrom || cfg.smtpFrom || DEFAULT_FROM_ADDRESS;
   const from = branding ? brandedFromAddress(branding.companyName, platformFromAddress) : platformFromAddress;
   const html = branding ? withBrandHeader(opts.html, branding) : opts.html;
   const replyTo = branding?.replyTo || undefined;

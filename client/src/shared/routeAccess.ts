@@ -12,6 +12,8 @@ import { NAV_SECTIONS } from './layouts/AppLayout';
 // RoleRoute in App.tsx reads this map to show an in-app "Access Denied"
 // screen instead of silently rendering a page full of 403s.
 export const ROUTE_ROLES: Record<string, string[] | undefined> = {};
+/** Path -> permission that also opens it when held org-wide (NavItem.perm). */
+export const ROUTE_PERMS: Record<string, string | undefined> = {};
 
 for (const section of NAV_SECTIONS) {
   for (const item of section.items) {
@@ -27,17 +29,26 @@ for (const section of NAV_SECTIONS) {
       roles = sectionRoles || itemRoles;
     }
     ROUTE_ROLES[item.to] = roles;
+    ROUTE_PERMS[item.to] = item.perm;
   }
 }
 
-export function isRouteAllowed(path: string, role: string | undefined): boolean {
+export function isRouteAllowed(
+  path: string,
+  role: string | undefined,
+  grants?: Record<string, string>,
+): boolean {
   if (!role) return false;
+  const byPerm = (key: string) => {
+    const perm = ROUTE_PERMS[key];
+    return !!perm && grants?.[perm] === 'ALL';
+  };
   // Exact match first (e.g. "/crm/deals"), then fall back to the longest
   // registered prefix (e.g. "/crm/contacts/:id" inherits "/crm/contacts"'s
   // restriction) so detail sub-routes aren't accidentally left unrestricted.
   if (path in ROUTE_ROLES) {
     const allowed = ROUTE_ROLES[path];
-    return !allowed || allowed.includes(role);
+    return !allowed || allowed.includes(role) || byPerm(path);
   }
   let bestMatch = '';
   for (const key of Object.keys(ROUTE_ROLES)) {
@@ -47,5 +58,5 @@ export function isRouteAllowed(path: string, role: string | undefined): boolean 
   }
   if (!bestMatch) return true; // unrestricted route
   const allowed = ROUTE_ROLES[bestMatch];
-  return !allowed || allowed.includes(role);
+  return !allowed || allowed.includes(role) || byPerm(bestMatch);
 }

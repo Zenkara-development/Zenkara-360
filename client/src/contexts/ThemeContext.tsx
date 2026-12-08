@@ -1,13 +1,12 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 
-export type ThemeStyle = 'sky' | 'minimal' | 'modern' | 'classic' | 'friendly';
+export type ThemeStyle = 'minimal' | 'modern' | 'classic' | 'friendly';
 export type ThemeFont  = 'inter' | 'jakarta' | 'dm' | 'nunito';
 
-export const THEME_STYLES: ThemeStyle[] = ['sky', 'minimal', 'modern', 'classic', 'friendly'];
+export const THEME_STYLES: ThemeStyle[] = ['minimal', 'modern', 'classic', 'friendly'];
 export const THEME_FONTS:  ThemeFont[]  = ['inter', 'jakarta', 'dm', 'nunito'];
 
 export const THEME_LABELS: Record<ThemeStyle, { name: string; desc: string }> = {
-  sky:      { name: 'Sky',      desc: 'Light blue & pastel — white cards, blue pill nav' },
   minimal:  { name: 'Minimal',  desc: 'Clean & airy — light rail, soft indigo' },
   modern:   { name: 'Modern',   desc: 'Bold & sharp — deep violet, vivid depth' },
   classic:  { name: 'Classic',  desc: 'Enterprise grade — corporate blue, dense' },
@@ -26,7 +25,6 @@ export const FONT_LABELS: Record<ThemeFont, { name: string; family: string }> = 
    accent changes. Read at render time rather than hardcoded elsewhere so the
    picker cannot drift from what the theme actually applies. */
 export const THEME_ACCENTS: Record<ThemeStyle, string> = {
-  sky:      '#2578eb',
   minimal:  '#4f46e5',
   modern:   '#7c3aed',
   classic:  '#2563eb',
@@ -44,7 +42,7 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  style: 'sky', font: 'jakarta', dark: false,
+  style: 'minimal', font: 'inter', dark: false,
   setStyle: () => {}, setFont: () => {}, setDark: () => {}, toggleDark: () => {},
 });
 
@@ -73,13 +71,6 @@ function safeWrite(key: string, value: string) {
 /* The [data-font] rules in index.css are the single mechanism for font family.
    An earlier version ALSO set --font-sans inline on <html>, which always won,
    leaving those CSS rules as dead code and two sources of truth for one value. */
-/* Storage keys carry a version so a redesign can change the default once:
-   anyone who had picked a theme under the old keys starts on the new Sky
-   default, and can still switch back from the theme picker. Kept in sync
-   with the bootstrap script in index.html. */
-const THEME_KEY = 'ui-theme-v2';
-const FONT_KEY  = 'ui-font-v2';
-
 function applyTheme(style: ThemeStyle, font: ThemeFont) {
   const html = document.documentElement;
   html.setAttribute('data-theme', style);
@@ -100,10 +91,10 @@ function initialDark(): boolean {
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [style, setStyleState] = useState<ThemeStyle>(
-    () => readStored(THEME_KEY, THEME_STYLES, 'sky'),
+    () => readStored('ui-theme', THEME_STYLES, 'minimal'),
   );
   const [font, setFontState] = useState<ThemeFont>(
-    () => readStored(FONT_KEY, THEME_FONTS, 'jakarta'),
+    () => readStored('ui-font', THEME_FONTS, 'inter'),
   );
   const [dark, setDarkState] = useState<boolean>(initialDark);
 
@@ -129,13 +120,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   function setStyle(s: ThemeStyle) {
     setStyleState(s);
-    safeWrite(THEME_KEY, s);
+    safeWrite('ui-theme', s);
     applyTheme(s, font);
   }
 
   function setFont(f: ThemeFont) {
     setFontState(f);
-    safeWrite(FONT_KEY, f);
+    safeWrite('ui-font', f);
     applyTheme(style, f);
   }
 

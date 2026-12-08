@@ -13,7 +13,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
  *    app the WebView's origin is http://localhost (Android), so "/api"
  *    would resolve to the device itself and 404. Build native with:
  *
- *      VITE_API_URL=https://<your-domain>/api npm run build
+ *      VITE_API_URL=http://13.48.19.159:4000/api npm run build
  *
  * 2. CORS WOULD OTHERWISE BLOCK EVERY REQUEST.
  *    That WebView origin (http://localhost) is not the server's single

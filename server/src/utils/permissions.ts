@@ -110,6 +110,8 @@ export const PERMISSION_CATALOG: PermissionDef[] = [
   ...crud('hr', 'payslip', 'payslips', true),
   ...crud('hr', 'salary', 'salary structures', true),
   ...crud('hr', 'document', 'employee documents', true),
+  ...crud('hr', 'workreport', 'work reports'),
+  ...crud('hr', 'calendar', 'organization calendar'),
   ...crud('core', 'task', 'tasks'),
   ...crud('core', 'approval', 'approvals'),
   ...crud('core', 'user', 'users'),
@@ -139,17 +141,45 @@ export function isKnownPermission(key: string): boolean {
 // table preserves it rather than endorsing it. Customers narrow it afterwards
 // by editing the seeded Role rows.
 
-type LegacyGrant = { modules: string[]; scope?: Scope; except?: string[] };
+type LegacyGrant = { modules: string[]; scope?: Scope; except?: string[]; narrow?: Record<string, Scope> };
+
+/** Front-line roles work their own records; managers keep the whole org. */
+const OWN_RECORDS: Record<string, Scope> = Object.fromEntries(
+  ['contact', 'lead', 'deal', 'quote', 'activity'].flatMap(r => ['read', 'update', 'delete'].map(a => [`crm.${r}.${a}`, 'OWN' as Scope])),
+);
+const OWN_TICKETS: Record<string, Scope> = { 'itdesk.ticket.read': 'OWN', 'itdesk.ticket.update': 'OWN', 'itdesk.ticket.delete': 'OWN' };
+/**
+ * IT and Sales managers are not HR. In the HR module they work their own team
+ * (people who report to them): see and approve its leave, attendance and work
+ * reports. HR settings, everyone's records, departments, locations, holidays
+ * and payroll stay with HR and the Super Admin.
+ */
+const HR_TEAM_SCOPES: Record<string, Scope> = {
+  'hr.employee.read': 'TEAM',
+  'hr.attendance.read': 'TEAM', 'hr.attendance.create': 'OWN', 'hr.attendance.update': 'TEAM',
+  'hr.leave.read': 'TEAM', 'hr.leave.create': 'OWN', 'hr.leave.update': 'TEAM',
+  'hr.workreport.read': 'TEAM', 'hr.workreport.create': 'OWN', 'hr.workreport.update': 'TEAM',
+  'hr.payslip.read': 'OWN', 'hr.document.read': 'OWN',
+  'hr.department.read': 'ALL', 'hr.location.read': 'ALL', 'hr.team.read': 'ALL', 'hr.calendar.read': 'ALL',
+};
+export const TEAM_MANAGER_HR: Record<string, Scope> = Object.fromEntries(
+  PERMISSION_CATALOG.filter(p => p.module === 'hr').map(p => [p.key, HR_TEAM_SCOPES[p.key] ?? 'NONE']),
+);
+/** Scope narrowing applied to the built-in roles (also used to update roles seeded before it existed). */
+export const ROLE_SCOPE_DEFAULTS: Record<string, Record<string, Scope>> = {
+  SALES_REP: OWN_RECORDS, IT_AGENT: OWN_TICKETS, IT_MANAGER: TEAM_MANAGER_HR, CRM_MANAGER: TEAM_MANAGER_HR,
+};
 
 const LEGACY_ROLE_GRANTS: Record<string, LegacyGrant> = {
   SUPER_ADMIN: { modules: ['*'] },
-  IT_MANAGER: { modules: ['itdesk', 'core', 'ai', 'hr'], except: ['hr.payslip.delete', 'hr.salary.delete'] },
-  CRM_MANAGER: { modules: ['crm', 'core', 'ai', 'hr'], except: ['hr.payslip.delete', 'hr.salary.delete'] },
+  IT_MANAGER: { modules: ['itdesk', 'core', 'ai', 'hr'], narrow: TEAM_MANAGER_HR },
+  CRM_MANAGER: { modules: ['crm', 'core', 'ai', 'hr'], narrow: TEAM_MANAGER_HR },
   IT_AGENT: {
     modules: ['itdesk'],
     except: ['itdesk.sla.delete', 'itdesk.category.delete'],
+    narrow: OWN_TICKETS,
   },
-  SALES_REP: { modules: ['crm'], except: ['crm.account.delete'] },
+  SALES_REP: { modules: ['crm'], except: ['crm.account.delete'], narrow: OWN_RECORDS },
   EMPLOYEE: { modules: [] },
   PLATFORM_ADMIN: { modules: ['*'] },
 };
@@ -172,6 +202,9 @@ const BASELINE_SELF_GRANTS: Array<[string, Scope]> = [
   ['itdesk.ticket.read', 'OWN'],
   ['itdesk.article.read', 'ALL'],
   ['ai.assistant.use', 'OWN'],
+  // Department and office names: needed for filters and the org chart, not sensitive.
+  ['hr.department.read', 'ALL'],
+  ['hr.location.read', 'ALL'],
 ];
 
 function legacyGrantsFor(role: string): Map<string, Scope> {
@@ -185,7 +218,7 @@ function legacyGrantsFor(role: string): Map<string, Scope> {
     const inModule = def.modules.includes('*') || def.modules.includes(p.module);
     if (!inModule) continue;
     if (def.except?.includes(p.key)) continue;
-    out.set(p.key, def.scope ?? 'ALL');
+    out.set(p.key, def.narrow?.[p.key] ?? def.scope ?? 'ALL');
   }
   return out;
 }
@@ -616,6 +649,12 @@ const NEW_ROLE_GRANTS: Record<string, Array<[string, Scope]>> = {
     ['core.approval.read', 'ALL'],
     ['core.approval.update', 'ALL'],
     ['core.user.read', 'ALL'],
+    // HR gives employees their logins (People → Grant login / change role).
+    // Seniority is enforced separately (utils/roleRank.ts): HR can never hand
+    // out a role above HR Manager, so it cannot create Admins or Executives.
+    ['core.user.create', 'ALL'],
+    ['core.user.update', 'ALL'],
+    ['core.role.read', 'ALL'], // to pick a role when granting a login
     ['core.report.read', 'ALL'],
     ['ai.assistant.use', 'ALL'],
   ],

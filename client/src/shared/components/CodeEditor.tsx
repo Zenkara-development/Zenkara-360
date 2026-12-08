@@ -58,7 +58,7 @@ function highlightHtml(src: string): string {
       // The attributes are marked up FIRST: the tag-name rule below would
       // otherwise match the class="tk-tag" of the span it had just inserted.
       out += tag
-        .replace(/([a-zA-Z-:]+)(=)("([^"]*)"|'([^']*)')/g, (_m, name, eq, dq, sq) => {
+        .replace(/([a-zA-Z-:]+)(=)("([^"]*)"|'([^']*)')/g, (_m, name, eq, _quoted, dq, sq) => {
           const value = dq !== undefined ? `"${dq}"` : `'${sq}'`;
           return `<span class="tk-attr">${name}</span>${eq}<span class="tk-string">${value}</span>`;
         })

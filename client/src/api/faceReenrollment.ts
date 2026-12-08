@@ -1,11 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from './client';
+import { useMyPermissions } from './work';
 
 /**
  * Face ID re-enrolment (HR-005).
  *
  * An employee with an active Face ID cannot replace it directly. They submit
- * a request, and a Super Admin approves or rejects it. Two separate things
+ * a request, and a Super Admin or HR approves or rejects it. Two separate things
  * are tracked on the server and mirrored here:
  *
  *   • the *request*  — PENDING / APPROVED / REJECTED
@@ -129,3 +130,17 @@ export const useDecideFaceReenrollment = () => {
     },
   });
 };
+
+/**
+ * May the signed-in user review Face ID re-enrolments? Mirrors the server
+ * (utils/faceReenrollment.ts → faceReviewerIds): the Super Admin, or HR, meaning a
+ * role with hr.attendance.update across the organization, other than the built-in
+ * IT / Sales manager roles. The server enforces it either way.
+ */
+export function useCanReviewFaces(role: string | null | undefined): boolean {
+  const { data } = useMyPermissions();
+  if (role === 'SUPER_ADMIN' || data?.roleKey === 'SUPER_ADMIN') return true;
+  const notHr = ['IT_MANAGER', 'CRM_MANAGER'];
+  if (notHr.includes(role ?? '') || notHr.includes(data?.roleKey ?? '')) return false;
+  return data?.permissions?.['hr.attendance.update'] === 'ALL';
+}

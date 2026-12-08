@@ -337,7 +337,7 @@ export function DemoLandingPage() {
               <span className="w-2.5 h-2.5 rounded-full bg-amber-500/70" />
               <span className="w-2.5 h-2.5 rounded-full bg-green-500/70" />
               <span className="ml-3 text-[11px] text-slate-500 truncate font-mono">
-                {window.location.host}/dashboard
+                app.quantiqsystems.com/dashboard
                 {selected ? <span className="text-slate-600"> — {selected.orgName}</span> : null}
               </span>
             </div>

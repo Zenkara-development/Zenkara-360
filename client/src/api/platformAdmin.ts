@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import type { Product } from '../shared/products';
 import { api } from './client';
 
 export interface PlatformSecretStatus {
@@ -63,6 +64,14 @@ export interface PlatformOrgSummary {
   name: string;
   slug: string;
   plan: string;
+  status: 'ACTIVE' | 'SUSPENDED';
+  /** Products switched on for this org (CRM, IT_DESK, HR, PAYROLL). */
+  enabledProducts: Product[];
+  /** Single features switched off (shared/products.ts FEATURES keys). */
+  disabledFeatures: string[];
+  suspendedAt: string | null;
+  suspendedReason: string | null;
+  admins: { name: string; email: string; isActive: boolean }[];
   createdAt: string;
   subscription: {
     plan: string;
@@ -87,12 +96,16 @@ export interface PlatformOrgSummary {
   counts: { users: number; contacts: number; tickets: number };
 }
 
-export interface PlatformOrgDetail extends Omit<PlatformOrgSummary, 'emailSending' | 'whatsappSending' | 'storageLicense' | 'counts'> {
+export interface PlatformOrgDetail extends Omit<PlatformOrgSummary, 'emailSending' | 'whatsappSending' | 'storageLicense' | 'counts' | 'admins'> {
+  timezone: string;
+  currency: string;
   emailAccount: { email: string; imapHost: string; smtpHost: string; smtpPort: number; lastSyncAt: string | null } | null;
   whatsAppConfig: { phoneNumber: string; notifyNumber: string | null; createdAt: string } | null;
   storageConfig: { provider: 'GOOGLE_DRIVE' | 'HOSTED_S3'; connectedEmail: string | null; rootFolderId: string | null; updatedAt: string } | null;
   storageLicense: { quotaBytes: number; usedBytes: number };
-  users: { id: string; name: string; email: string; role: string; isActive: boolean; createdAt: string }[];
+  users: { id: string; name: string; email: string; role: string; isActive: boolean; createdAt: string; roleRef: { id: string; name: string } | null }[];
+  /** Roles a user here can be given: built-in ones plus the org's own. */
+  roles: { id: string; key: string; name: string; isSystem: boolean; legacyRole: string | null; orgId: string | null }[];
   _count: { contacts: number; tickets: number; deals: number };
 }
 
@@ -241,3 +254,100 @@ export const useResetPlatformPricing = () => {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['platform-pricing'] }); qc.invalidateQueries({ queryKey: ['billing-pricing'] }); },
   });
 };
+
+// ─── Organization lifecycle ───────────────────────────────────────────────────
+
+export interface SignupRequest {
+  id: string;
+  organizationName: string;
+  name: string;
+  email: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+const invalidateOrgs = (qc: ReturnType<typeof useQueryClient>, id?: string) => {
+  qc.invalidateQueries({ queryKey: ['platform-orgs'] });
+  if (id) qc.invalidateQueries({ queryKey: ['platform-orgs', id] });
+};
+
+export const useSignupRequests = (status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL' = 'PENDING') =>
+  useQuery({
+    queryKey: ['platform-signups', status],
+    queryFn: () => api.get('/platform/signup-requests', { params: { status } }).then(r => r.data as { data: SignupRequest[]; pending: number }),
+  });
+
+export const useDecideSignup = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, action }: { id: string; action: 'approve' | 'reject' }) =>
+      api.post(`/platform/signup-requests/${id}/decide`, { action }).then(r => r.data as { status: string; org?: { id: string; name: string } }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['platform-signups'] }); invalidateOrgs(qc); },
+  });
+};
+
+export interface CreateOrgInput {
+  name: string; adminName: string; adminEmail: string;
+  plan: 'FREE' | 'PRO' | 'ENTERPRISE' | 'CUSTOM'; seats: number; timezone?: string; currency?: string;
+  products?: Product[];
+}
+
+/** PUT /platform/orgs/:id/products — which products this org may use. */
+export const useUpdateOrgProducts = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, products, disabledFeatures }: { id: string; products: Product[]; disabledFeatures: string[] }) =>
+      api.put(`/platform/orgs/${id}/products`, { products, disabledFeatures }).then(r => r.data as { enabledProducts: Product[]; disabledFeatures: string[] }),
+    onSuccess: (_d, { id }) => invalidateOrgs(qc, id),
+  });
+};
+
+export const useCreateOrg = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateOrgInput) =>
+      api.post('/platform/orgs', body).then(r => r.data as { org: { id: string; name: string; slug: string }; admin: { email: string }; setPasswordLink: string }),
+    onSuccess: () => invalidateOrgs(qc),
+  });
+};
+
+export const useSuspendOrg = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => api.post(`/platform/orgs/${id}/suspend`, { reason }).then(r => r.data as { sessionsRevoked: number }),
+    onSuccess: (_d, { id }) => invalidateOrgs(qc, id),
+  });
+};
+
+export const useReactivateOrg = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post(`/platform/orgs/${id}/reactivate`).then(r => r.data),
+    onSuccess: (_d, id) => invalidateOrgs(qc, id),
+  });
+};
+
+export const useAddOrgAdmin = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...body }: { id: string; email: string; name?: string }) =>
+      api.post(`/platform/orgs/${id}/admins`, body).then(r => r.data as { promoted: boolean; setPasswordLink?: string; user: { name: string; email: string } }),
+    onSuccess: (_d, { id }) => invalidateOrgs(qc, id),
+  });
+};
+
+export const useUpdateOrgUser = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ orgId, userId, ...body }: { orgId: string; userId: string; isActive?: boolean; admin?: boolean; roleId?: string }) =>
+      api.patch(`/platform/orgs/${orgId}/users/${userId}`, body).then(r => r.data),
+    onSuccess: (_d, { orgId }) => invalidateOrgs(qc, orgId),
+  });
+};
+
+export const useSendPasswordLink = () =>
+  useMutation({
+    mutationFn: ({ orgId, userId }: { orgId: string; userId: string }) =>
+      api.post(`/platform/orgs/${orgId}/users/${userId}/password-link`).then(r => r.data as { setPasswordLink: string }),
+  });

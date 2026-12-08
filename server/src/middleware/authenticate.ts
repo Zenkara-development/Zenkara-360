@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { runWithAiContext } from '../utils/aiContext';
-import jwt from 'jsonwebtoken';
 import { AppError } from './errorHandler';
+import { verifyAccessToken } from '../utils/tokens';
+import { orgSuspension, suspendedError } from '../utils/orgStatus';
+import { orgAccess, isGatedPath, accessError } from '../utils/orgProducts';
 
 export interface AuthRequest extends Request {
   user?: { id: string; role: string; email: string; orgId: string };
@@ -46,22 +48,51 @@ export function authenticate(req: AuthRequest, _res: Response, next: NextFunctio
   // The API-key path already set req.user upstream; still open an AI context
   // for it, or key-authenticated AI calls would be the one route that stays
   // unlogged and unbudgeted.
-  if (req.user) return runWithAiContext({ orgId: req.user.orgId, userId: (req.user as any).id ?? null }, next);
+  if (req.user) return whenOrgActive(req, next, () => runWithAiContext({ orgId: req.user!.orgId, userId: (req.user as any).id ?? null }, next));
 
   const token = req.headers.authorization?.split(' ')[1];
   if (!token) throw new AppError(401, 'Authentication required');
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET!) as {
-      id: string; role: string; email: string; orgId: string;
-    };
+    // Only staff access tokens (typ 'access', with id/role/orgId present) —
+    // portal sessions and OAuth state values share the secret but are rejected.
+    const payload = verifyAccessToken(token);
     req.user = payload;
-    /* Everything downstream of this call runs inside the store, so
-       utils/ai.ts can find the org without every AI helper taking an orgId
-       parameter. See utils/aiContext.ts for why it is done this way. */
-    runWithAiContext({ orgId: payload.orgId, userId: payload.id }, next);
   } catch {
     throw new AppError(401, 'Invalid or expired token');
   }
+  /* Everything downstream of this call runs inside the store, so
+     utils/ai.ts can find the org without every AI helper taking an orgId
+     parameter. See utils/aiContext.ts for why it is done this way. */
+  whenOrgActive(req, next, () => runWithAiContext({ orgId: req.user!.orgId, userId: req.user!.id }, next));
+}
+
+/**
+ * Stops every request from an organization the platform admin has suspended
+ * (utils/orgStatus.ts, cached for 30 s). Platform admins have no org and are
+ * never stopped. If the status lookup itself fails the request goes through:
+ * a database hiccup shouldn't lock every org out.
+ */
+function whenOrgActive(req: AuthRequest, next: NextFunction, proceed: () => void) {
+  const orgId = req.user?.orgId;
+  if (!orgId || req.user?.role === 'PLATFORM_ADMIN') return proceed();
+  // Product or feature the requested API belongs to (CRM, IT Desk, HR,
+  // Payroll, or one feature such as Campaigns or Chat) — refused when the
+  // platform admin has switched it off for this org.
+  const path = req.originalUrl || req.url;
+  const gated = isGatedPath(path);
+  Promise.all([
+    orgSuspension(orgId).catch(() => ({ suspended: false, reason: null })),
+    gated ? orgAccess(orgId).catch(() => null) : Promise.resolve(null),
+  ])
+    .then(([s, access]) => {
+      if (s.suspended) return next(suspendedError(s.reason));
+      const denied = access ? accessError(path, access) : null;
+      if (denied) return next(denied);
+      // We're off Express's call stack now, so a synchronous throw further
+      // down (requireRole's AppError, say) must be handed to next() by hand —
+      // exactly what Express does for handlers it calls itself.
+      try { proceed(); } catch (err) { next(err); }
+    });
 }
 
 /* Manager/admin-tier roles. Used below to decide which requireRole() gates an

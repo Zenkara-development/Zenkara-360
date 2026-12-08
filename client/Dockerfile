@@ -11,9 +11,6 @@ COPY . .
 # Inject the API URL at build time
 ARG VITE_API_URL=/api
 ENV VITE_API_URL=$VITE_API_URL
-# Google OAuth Client ID (public, not a secret) — empty hides "Sign in with Google"
-ARG VITE_GOOGLE_CLIENT_ID=
-ENV VITE_GOOGLE_CLIENT_ID=$VITE_GOOGLE_CLIENT_ID
 
 RUN npm run build
 

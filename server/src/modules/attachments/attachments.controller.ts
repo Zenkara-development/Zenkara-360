@@ -22,7 +22,8 @@ const include = { uploader: { select: { id: true, name: true, avatarUrl: true } 
  */
 async function loadForOrg(id: string, orgId: string) {
   const attachment = await prisma.attachment.findFirst({
-    where: { id, uploader: { orgId } },
+    // Leave documents (medical certificates…) have their own access rules — see leave.controller.ts.
+    where: { id, uploader: { orgId }, entityType: { not: 'LEAVE_REQUEST' } },
   });
   if (!attachment) throw new AppError(404, 'Attachment not found');
   return attachment;

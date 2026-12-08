@@ -1,5 +1,5 @@
 import { Response, NextFunction } from 'express';
-import bcrypt from 'bcryptjs';
+import { verifyPassword } from '../../utils/password';
 import { z } from 'zod';
 import { prisma } from '../../utils/prisma';
 import { AuthRequest } from '../../middleware/authenticate';
@@ -72,7 +72,7 @@ export async function deleteMyData(req: AuthRequest, res: Response, next: NextFu
     const { password } = DeleteMeSchema.parse(req.body);
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
     if (!user) throw new AppError(404, 'User not found');
-    const valid = await bcrypt.compare(password, user.passwordHash);
+    const valid = await verifyPassword(password, user.passwordHash);
     if (!valid) throw new AppError(400, 'Incorrect password');
 
     if (user.role === 'SUPER_ADMIN') {

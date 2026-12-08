@@ -159,6 +159,17 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    // The platform admin suspended this organization: every call will be
+    // refused, so end the session once and say why on the sign-in page.
+    if (error.response?.status === 403 && error.response?.data?.code === 'ORG_SUSPENDED' && !isAuthEndpoint) {
+      if (!loggedOutFromExpiry) {
+        loggedOutFromExpiry = true;
+        localStorage.clear();
+        window.location.href = '/login?error=org_suspended';
+      }
+      return Promise.reject(error);
+    }
+
     // Show toast for all other non-401 errors
     const status: number | undefined = error.response?.status;
     const serverMsg: string | undefined =

@@ -8,10 +8,16 @@ export interface PolicyGroup {
   graceMinutes: number; lateBands: LateBand[] | null; minFullDayMinutes: number; minHalfDayMinutes: number;
   earlyDepartureGraceMinutes: number; earlyDepartureStatus: 'NONE' | 'HALF_DAY'; overtimeAfterMinutes: number; overtimeMinMinutes: number;
   lateAllowedPerMonth: number; lateConversionEvery: number; lateConversionUnit: 'HALF_DAY' | 'LOP' | 'NONE'; weeklyOffs: number[];
-  assumeShiftEndOnMissingCheckout: boolean; applicability: { departmentIds?: string[]; locationIds?: string[]; employmentTypes?: string[]; userIds?: string[] } | null;
+  assumeShiftEndOnMissingCheckout: boolean; lateWaivedIfHoursMet?: boolean;
+  /** Late warnings: past the monthly limit a late day counts as lateWarningAction (replaces the monthly conversion while on). */
+  lateWarningEnabled: boolean; lateWarningLimit: number; lateWarningAction: 'HALF_DAY' | 'ABSENT';
+  /** Checking out more than earlyCheckoutReasonMinutes before shift end needs a reason. */
+  earlyCheckoutReasonEnabled: boolean; earlyCheckoutReasonMinutes: number;
+  applicability: { departmentIds?: string[]; locationIds?: string[]; employmentTypes?: string[]; userIds?: string[] } | null;
 }
 export interface Holiday { id: string; date: string; name: string; locationIds: string[]; isOptional: boolean }
-export interface RegisterDay { date: string; status: DayStatus; source: 'COMPUTED' | 'MANUAL'; paidFraction: number; workedMinutes: number; lateMinutes: number; earlyMinutes: number; overtimeMinutes: number; firstInAt: string | null; lastOutAt: string | null; reason: string | null; notes: string | null; leaveRequestId: string | null }
+/** pending: the day isn't over (later this month, or today before check-in / while checked in). Not counted in the summary. */
+export interface RegisterDay { date: string; status: DayStatus; pending?: boolean; source: 'COMPUTED' | 'MANUAL'; paidFraction: number; workedMinutes: number; lateMinutes: number; earlyMinutes: number; overtimeMinutes: number; firstInAt: string | null; lastOutAt: string | null; reason: string | null; notes: string | null; leaveRequestId: string | null }
 export interface Summary { daysInPeriod: number; workingDays: number; presentDays: number; halfDays: number; leaveDays: number; unpaidLeaveDays: number; absentDays: number; lopDays: number; paidDays: number; lateCount: number; lateConversion: { note: string; extraLopDays: number }; overtimeHours: number; byStatus: Record<string, number>; policyGroupName?: string }
 export interface RegisterRow { user: { id: string; name: string; avatarUrl?: string | null; department?: string | null }; policyGroup: string; days: RegisterDay[]; summary: Summary }
 export interface AuditRow { id: string; date: string | null; entityType: string; action: string; before: any; after: any; reason: string | null; changedAt: string; changer: { id: string; name: string }; user: { id: string; name: string } }
@@ -26,9 +32,9 @@ export const STATUS_CLASS: Record<DayStatus, string> = {
 export const usePolicyGroups = () => useQuery<{ groups: PolicyGroup[]; defaultLateBands: LateBand[] }>({ queryKey: ['attendance-policy-groups'], queryFn: () => api.get('/hr/attendance/policy-groups').then(r => r.data) });
 export const useMyPolicy = (enabled = true) => useQuery<any>({ queryKey: ['attendance-my-policy'], queryFn: () => api.get('/hr/attendance/my-policy').then(r => r.data), enabled, staleTime: 5 * 60_000 });
 export const useHolidays = (year: number) => useQuery<Holiday[]>({ queryKey: ['holidays', year], queryFn: () => api.get('/hr/attendance/holidays', { params: { year } }).then(r => r.data) });
-export const useRegister = (month: string, userId?: string, includeEmployees?: boolean) => useQuery<{ from: string; to: string; rows: RegisterRow[] }>({
-  queryKey: ['attendance-register', month, userId ?? '', !!includeEmployees],
-  queryFn: () => api.get('/hr/attendance/register', { params: { month, userId, includeEmployees: includeEmployees ? '1' : undefined } }).then(r => r.data),
+export const useRegister = (month: string, userId?: string, includeEmployees?: boolean, scope?: 'team') => useQuery<{ from: string; to: string; rows: RegisterRow[] }>({
+  queryKey: ['attendance-register', month, userId ?? '', !!includeEmployees, scope ?? ''],
+  queryFn: () => api.get('/hr/attendance/register', { params: { month, userId, includeEmployees: includeEmployees ? '1' : undefined, scope } }).then(r => r.data),
 });
 export const useAttendanceAudit = (userId?: string) => useQuery<AuditRow[]>({ queryKey: ['attendance-audit', userId ?? ''], queryFn: () => api.get('/hr/attendance/audit', { params: { userId } }).then(r => r.data) });
 
@@ -41,3 +47,22 @@ export function useDeleteHoliday() { const qc = useQueryClient(); return useMuta
 export function useMarkDay() { const qc = useQueryClient(); return useMutation({ mutationFn: (d: { userId: string; date: string; status: DayStatus; checkInAt?: string | null; checkOutAt?: string | null; notes?: string; reason: string }) => api.post('/hr/attendance/days', d).then(r => r.data), onSuccess: () => inv(qc) }); }
 export function useResetDay() { const qc = useQueryClient(); return useMutation({ mutationFn: ({ userId, date, reason }: { userId: string; date: string; reason?: string }) => api.delete(`/hr/attendance/days/${userId}/${date}`, { data: { reason } }).then(r => r.data), onSuccess: () => inv(qc) }); }
 export function useConvertToLeave() { const qc = useQueryClient(); return useMutation({ mutationFn: (d: { userId: string; date: string; leaveTypeId: string; halfDay?: boolean; halfDayPeriod?: 'AM' | 'PM'; reason: string }) => api.post('/hr/leave/convert', d).then(r => r.data), onSuccess: () => { inv(qc); qc.invalidateQueries({ queryKey: ['leave-requests'] }); } }); }
+
+// ─── Attendance requests (missed punch / WFH / on duty) ─────────────────────
+export type AttendanceRequestType = 'MISSED_PUNCH' | 'WFH' | 'ON_DUTY' | 'COMP_OFF';
+export interface AttendanceRequest {
+  id: string; type: AttendanceRequestType; date: string; checkInAt: string | null; checkOutAt: string | null;
+  reason: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'; decisionNote: string | null; decidedAt: string | null;
+  createdAt: string; user: { id: string; name: string; avatarUrl?: string | null }; decider: { id: string; name: string } | null;
+  canDecide?: boolean;
+}
+export const REQUEST_LABEL: Record<AttendanceRequestType, string> = { MISSED_PUNCH: 'Missed punch', WFH: 'Work from home', ON_DUTY: 'On duty', COMP_OFF: 'Comp-off' };
+export const useAttendanceRequests = (scope: 'mine' | 'team' | 'org', enabled = true) => useQuery<AttendanceRequest[]>({
+  queryKey: ['attendance-requests', scope],
+  queryFn: () => api.get('/hr/attendance/requests', { params: { scope } }).then(r => r.data),
+  enabled,
+});
+const invReq = (qc: ReturnType<typeof useQueryClient>) => { qc.invalidateQueries({ queryKey: ['attendance-requests'] }); inv(qc); };
+export function useCreateAttendanceRequest() { const qc = useQueryClient(); return useMutation({ mutationFn: (d: { type: AttendanceRequestType; date: string; checkInAt?: string | null; checkOutAt?: string | null; reason: string }) => api.post('/hr/attendance/requests', d).then(r => r.data), onSuccess: () => invReq(qc) }); }
+export function useCancelAttendanceRequest() { const qc = useQueryClient(); return useMutation({ mutationFn: (id: string) => api.post(`/hr/attendance/requests/${id}/cancel`).then(r => r.data), onSuccess: () => invReq(qc) }); }
+export function useDecideAttendanceRequest() { const qc = useQueryClient(); return useMutation({ mutationFn: ({ id, approve, note }: { id: string; approve: boolean; note?: string }) => api.post(`/hr/attendance/requests/${id}/decide`, { approve, note }).then(r => r.data), onSuccess: () => { invReq(qc); qc.invalidateQueries({ queryKey: ['attendance-today'] }); } }); }

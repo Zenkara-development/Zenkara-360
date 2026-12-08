@@ -15,7 +15,6 @@ import {
    of truth; only the geometry is repeated here, and it is deliberately
    approximate because these are 28px-tall doodles. */
 const PREVIEW_GEOMETRY: Record<ThemeStyle, { radius: string; shadow: string; bar: string }> = {
-  sky:      { radius: '16px', shadow: '0 8px 20px rgba(37,99,235,0.16)', bar: 'linear-gradient(90deg,#4c9bff,#2578eb)' },
   minimal:  { radius: '10px', shadow: '0 4px 12px rgba(15,23,42,0.10)', bar: 'transparent' },
   modern:   { radius: '6px',  shadow: '0 8px 20px rgba(9,9,30,0.20)',   bar: 'linear-gradient(90deg,#6d28d9,#8b5cf6)' },
   classic:  { radius: '2px',  shadow: '0 2px 6px rgba(17,24,39,0.14)',  bar: 'transparent' },

@@ -32,6 +32,8 @@ import {
 } from '../../utils/ai';
 import { getAiAction, actionMenuForPrompt, listActionsForRole } from '../../utils/ai-actions';
 import { logAction } from '../../utils/auditLog';
+import { getPermCtx } from '../../utils/permissions';
+import { isOrgWide } from '../../middleware/requireAccess';
 
 // getClient() (utils/ai.ts) prefers GROQ_API_KEY over OPENAI_API_KEY whenever
 // both are set, so whichever one is actually configured is whichever error
@@ -725,9 +727,12 @@ export async function listActionsHandler(req: AuthRequest, res: Response, next: 
  * Called by planActionHandler (command bar), chatCopilotHandler (chat), and
  * conversationPlanHandler (file-a-conversation) so all three surfaces agree.
  */
-export async function buildActionPlanForOrg(orgId: string, role: string, command: string) {
+export async function buildActionPlanForOrg(orgId: string, role: string, command: string, user?: AuthRequest['user']) {
   {
 
+    // Whose pending leave the assistant may list (see the leaveRequest query below).
+    const leaveCtx = user ? await getPermCtx(user) : null;
+    const leaveOrgWide = user ? await isOrgWide({ user } as AuthRequest, 'hr.leave.update') : false;
     const [
       deals, tickets, leads, rules, contacts, modules, assignableUsers,
       quotes, invoices, campaigns, assets, leaveTypes, pendingLeaveRequests, orgUsers,
@@ -760,8 +765,11 @@ export async function buildActionPlanForOrg(orgId: string, role: string, command
       // Only PENDING ones — APPROVE_LEAVE/REJECT_LEAVE can't act on anything
       // else, so a decided request cluttering this list would just be a
       // wrong-match trap for the model.
+      // Only requests this person could decide: everyone's for HR / admins,
+      // otherwise their reporting line and requests sent to them — never
+      // other teams' leave.
       prisma.leaveRequest.findMany({
-        where: { orgId, status: 'PENDING' },
+        where: { orgId, status: 'PENDING', userId: { not: user?.id ?? '' }, ...(leaveOrgWide ? {} : { OR: [{ userId: { in: leaveCtx?.reportUserIds ?? [] } }, { sentToId: user?.id ?? '' }] }) },
         select: { id: true, startDate: true, endDate: true, user: { select: { name: true } }, leaveType: { select: { name: true } } },
         take: 25, orderBy: { createdAt: 'desc' },
       }),
@@ -838,7 +846,7 @@ export async function buildActionPlanForOrg(orgId: string, role: string, command
 export async function planActionHandler(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const { command } = z.object({ command: z.string().min(3).max(500) }).parse(req.body);
-    const plan = await buildActionPlanForOrg(req.user!.orgId, req.user!.role, command);
+    const plan = await buildActionPlanForOrg(req.user!.orgId, req.user!.role, command, req.user!);
     res.json(plan);
   } catch (err: any) { if (!handleAIError(err, res)) next(err); }
 }
@@ -865,7 +873,7 @@ export async function chatCopilotHandler(req: AuthRequest, res: Response, next: 
     const route = await routeChatTurn(messages, context);
 
     if (route.mode === 'action' && route.command) {
-      const plan = await buildActionPlanForOrg(orgId, req.user!.role, route.command.slice(0, 500));
+      const plan = await buildActionPlanForOrg(orgId, req.user!.role, route.command.slice(0, 500), req.user!);
       /* No matched action must NOT say "confirm to run it" — there is
          nothing to confirm, and that phrasing strands the user (they type
          "yes" at a card that never appeared). Surface the planner's own
@@ -927,7 +935,7 @@ export async function conversationPlanHandler(req: AuthRequest, res: Response, n
       `(subject: ${conversation.subject || 'none'}), decide the single most useful action to take in the CRM ` +
       `and fill its params from the conversation content:\n\n${transcript}`;
 
-    const plan = await buildActionPlanForOrg(orgId, req.user!.role, command.slice(0, 500 * 20));
+    const plan = await buildActionPlanForOrg(orgId, req.user!.role, command.slice(0, 500 * 20), req.user!);
     res.json({ plan, transcriptPreview: transcript.slice(0, 400) });
   } catch (err: any) { if (!handleAIError(err, res)) next(err); }
 }
@@ -979,7 +987,7 @@ export async function executeActionHandler(req: AuthRequest, res: Response, next
     }
 
     const parsedParams = actionDef.schema.parse(stripNulls(params));
-    const result = await actionDef.handler(parsedParams, { orgId: req.user!.orgId, userId: req.user!.id });
+    const result = await actionDef.handler(parsedParams, { orgId: req.user!.orgId, userId: req.user!.id, user: req.user! });
 
     logAction(req.user!.id, 'UPDATE', `AI:${action}`, (parsedParams as any).dealId || (parsedParams as any).ticketId || (parsedParams as any).leadId || (parsedParams as any).ruleId || (parsedParams as any).moduleId || (parsedParams as any).entityId || 'n/a', {
       viaAI: true,

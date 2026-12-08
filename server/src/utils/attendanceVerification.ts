@@ -170,11 +170,17 @@ export function checkNetworkAllowlist(ip: string | undefined | null, allowlist: 
   return matched ? 'matched' : 'not_matched';
 }
 
-/** Extracts the caller's public IP the same way the rest of this codebase does (see quotes.controller.ts publicAccept). */
-export function extractClientIp(headers: Record<string, unknown>, socketRemoteAddress?: string): string {
-  const forwarded = headers['x-forwarded-for'];
-  const forwardedStr = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  return (typeof forwardedStr === 'string' ? forwardedStr.split(',')[0]?.trim() : '') || socketRemoteAddress || '';
+/**
+ * The caller's public IP for the office-network check.
+ *
+ * Uses Express's req.ip, which honours `trust proxy` (index.ts, TRUST_PROXY_HOPS):
+ * it reads X-Forwarded-For only as far back as our own proxies wrote it. The
+ * left-most X-Forwarded-For entry is whatever the browser chose to send, so
+ * trusting it let anyone claim the office IP with one header.
+ */
+export function extractClientIp(req: { ip?: string; socket?: { remoteAddress?: string } }): string {
+  const ip = req.ip || req.socket?.remoteAddress || '';
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
 }
 
 export interface VerificationResult {

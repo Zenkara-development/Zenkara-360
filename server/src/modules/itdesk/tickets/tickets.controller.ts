@@ -3,6 +3,7 @@ import { runAiRules } from '../../../utils/ai-rules';
 import { z } from 'zod';
 import { sanitizeRichText } from '../../../utils/sanitizeHtml';
 import { prisma } from '../../../utils/prisma';
+import { recordScope } from '../../../utils/recordScope';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { AppError } from '../../../middleware/errorHandler';
 import { sendMail, emailTemplates } from '../../../utils/mailer';
@@ -64,7 +65,7 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction) 
     if (assignedTo) where.assignedTo = assignedTo;
     if (requesterId) where.requesterId = requesterId;
     if (departmentId) where.departmentId = departmentId;
-    if (req.user!.role === 'EMPLOYEE') where.requesterId = req.user!.id;
+    where.AND = [await recordScope(req.user!, 'ticket')];
     // ?tagId=a,b narrows to records carrying every listed tag. Merged
     // into `where` as an id set, since tags are polymorphic rather than
     // a relation on this model — see utils/tagFilter.ts.
@@ -139,7 +140,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
 export async function getOne(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const ticket = await prisma.ticket.findFirst({
-      where: { id: req.params.id, orgId: req.user!.orgId },
+      where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'ticket')] },
       include: { ...include, history: { orderBy: { changedAt: 'desc' } } }
     });
     if (!ticket) throw new AppError(404, 'Ticket not found');
@@ -152,7 +153,7 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
     const data = Schema.partial().parse(req.body);
     if (data.body) data.body = sanitizeRichText(data.body);
     const orgId = req.user!.orgId;
-    const existing = await prisma.ticket.findFirst({ where: { id: req.params.id, orgId } });
+    const existing = await prisma.ticket.findFirst({ where: { id: req.params.id, orgId, AND: [await recordScope(req.user!, 'ticket', 'update')] } });
     if (!existing) throw new AppError(404, 'Ticket not found');
     // '' arrives as undefined via the schema transform; an explicit null
     // never reaches here, so a set department can be changed but a partial
@@ -191,7 +192,7 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
 export async function changeStatus(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const { status } = z.object({ status: z.enum(['OPEN','IN_PROGRESS','PENDING','RESOLVED','CLOSED']) }).parse(req.body);
-    const existing = await prisma.ticket.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const existing = await prisma.ticket.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'ticket', 'update')] } });
     if (!existing) throw new AppError(404, 'Ticket not found');
     const data: any = { status };
     if (status === 'RESOLVED') data.resolvedAt = new Date();
@@ -227,7 +228,7 @@ export async function assign(req: AuthRequest, res: Response, next: NextFunction
        authenticated user could reassign another organisation's ticket by id.
        Every other ticket mutation in this file scopes by orgId; this one was
        missed. */
-    const existing = await prisma.ticket.findFirst({ where: { id: req.params.id, orgId } });
+    const existing = await prisma.ticket.findFirst({ where: { id: req.params.id, orgId, AND: [await recordScope(req.user!, 'ticket', 'update')] } });
     if (!existing) throw new AppError(404, 'Ticket not found');
 
     // The assignee must also be in this org, or the ticket ends up owned by
@@ -266,21 +267,22 @@ export async function assign(req: AuthRequest, res: Response, next: NextFunction
 export async function reports(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const orgId = req.user!.orgId;
+    const scope = await recordScope(req.user!, 'ticket');
     const [open, inProgress, resolved, closed] = await Promise.all([
-      prisma.ticket.count({ where: { orgId, status: 'OPEN' } }),
-      prisma.ticket.count({ where: { orgId, status: 'IN_PROGRESS' } }),
-      prisma.ticket.count({ where: { orgId, status: 'RESOLVED' } }),
-      prisma.ticket.count({ where: { orgId, status: 'CLOSED' } }),
+      prisma.ticket.count({ where: { orgId, status: 'OPEN', AND: [scope] } }),
+      prisma.ticket.count({ where: { orgId, status: 'IN_PROGRESS', AND: [scope] } }),
+      prisma.ticket.count({ where: { orgId, status: 'RESOLVED', AND: [scope] } }),
+      prisma.ticket.count({ where: { orgId, status: 'CLOSED', AND: [scope] } }),
     ]);
-    const byPriority = await prisma.ticket.groupBy({ by: ['priority'], _count: true, where: { orgId, status: { in: ['OPEN','IN_PROGRESS'] } } });
-    const slaBreached = await prisma.ticket.count({ where: { orgId, slaDueAt: { lt: new Date() }, status: { notIn: ['RESOLVED','CLOSED'] } } });
+    const byPriority = await prisma.ticket.groupBy({ by: ['priority'], _count: true, where: { orgId, status: { in: ['OPEN','IN_PROGRESS'] }, AND: [scope] } });
+    const slaBreached = await prisma.ticket.count({ where: { orgId, slaDueAt: { lt: new Date() }, status: { notIn: ['RESOLVED','CLOSED'] }, AND: [scope] } });
     res.json({ open, inProgress, resolved, closed, byPriority, slaBreached });
   } catch (err) { next(err); }
 }
 
 export async function remove(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { count } = await prisma.ticket.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const { count } = await prisma.ticket.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'ticket', 'delete')] } });
     // Comments, attachments and tasks hang off this record by a loose
     // entityType/entityId pair, so the database cannot cascade them.
     if (count) await purgeEntityChildren('TICKET', req.params.id, req.user!.orgId);

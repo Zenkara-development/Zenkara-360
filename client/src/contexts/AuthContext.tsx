@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useCallback, useEffect, useRef, ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { api, authPost, onAccessTokenRefreshed } from '../api/client';
 
 interface Org {
@@ -59,6 +60,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const user = localStorage.getItem('user');
     return { accessToken: token, user: user ? JSON.parse(user) : null };
   });
+
+  // Cached server data belongs to whoever was signed in when it was fetched:
+  // their permissions, role, products and records. When a different person
+  // signs in (or nobody is), drop all of it so the new user never sees the
+  // previous user's menu, role label or data while queries refetch.
+  const queryClient = useQueryClient();
+  const lastUserId = useRef<string | null>(state.user?.id ?? null);
+  useEffect(() => {
+    const id = state.user?.id ?? null;
+    if (id !== lastUserId.current) {
+      lastUserId.current = id;
+      queryClient.clear();
+    }
+  }, [state.user?.id, queryClient]);
 
   const login = useCallback(async (email: string, password: string, totpToken?: string) => {
     // authPost retries on transient failures (Render cold-start wake) so a

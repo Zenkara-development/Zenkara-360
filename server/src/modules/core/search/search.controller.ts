@@ -1,5 +1,6 @@
 import { Response, NextFunction } from 'express';
 import { prisma } from '../../../utils/prisma';
+import { recordScope } from '../../../utils/recordScope';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { interpretSearchQuery, isAiConfigured } from '../../../utils/ai';
 
@@ -51,17 +52,22 @@ export async function search(req: AuthRequest, res: Response, next: NextFunction
     const assetStatus = matchEnum(interpretation.status, ASSET_STATUSES);
     const invoiceStatus = matchEnum(interpretation.status, INVOICE_STATUSES);
 
+    // Only records this person may open (own records for reps, etc.).
+    const [sContact, sDeal, sTicket, sLead] = await Promise.all(
+      (['contact', 'deal', 'ticket', 'lead'] as const).map(r => recordScope(req.user!, r)),
+    );
+
     const [contacts, deals, tickets, leads, articles, assets, invoices] = await Promise.all([
       wants('contact')
         ? prisma.contact.findMany({
-            where: { orgId, OR: [{ name: { contains: term, mode } }, { email: { contains: term, mode } }] },
+            where: { orgId, AND: [sContact], OR: [{ name: { contains: term, mode } }, { email: { contains: term, mode } }] },
             select: { id: true, name: true, email: true, jobTitle: true },
             take: 5,
           })
         : Promise.resolve([]),
       wants('deal')
         ? prisma.deal.findMany({
-            where: { orgId, title: { contains: term, mode }, ...(dealStatus ? { status: dealStatus as any } : {}) },
+            where: { orgId, AND: [sDeal], title: { contains: term, mode }, ...(dealStatus ? { status: dealStatus as any } : {}) },
             select: { id: true, title: true, stage: true, value: true, status: true },
             take: 5,
           })
@@ -70,6 +76,7 @@ export async function search(req: AuthRequest, res: Response, next: NextFunction
         ? prisma.ticket.findMany({
             where: {
               orgId,
+              AND: [sTicket],
               OR: [{ title: { contains: term, mode } }, { body: { contains: term, mode } }],
               ...(ticketStatus ? { status: ticketStatus as any } : {}),
               ...(ticketPriority ? { priority: ticketPriority as any } : {}),
@@ -80,7 +87,7 @@ export async function search(req: AuthRequest, res: Response, next: NextFunction
         : Promise.resolve([]),
       wants('lead')
         ? prisma.lead.findMany({
-            where: { orgId, contact: { name: { contains: term, mode } }, ...(leadStatus ? { status: leadStatus as any } : {}) },
+            where: { orgId, AND: [sLead], contact: { name: { contains: term, mode } }, ...(leadStatus ? { status: leadStatus as any } : {}) },
             select: { id: true, status: true, source: true, contact: { select: { name: true, email: true } } },
             take: 5,
           })

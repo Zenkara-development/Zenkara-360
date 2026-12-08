@@ -1589,3 +1589,113 @@ html.dark .skeleton {
 .tk-text    { color: #374151; }
 .tk-keyword { color: #db2777; font-weight: 600; }
 .tk-punct   { color: #9ca3af; }
+
+/* ─── Org chart tree (modules/hr/OrgTree.tsx) ─────────────────────────────
+   Classic CSS org-chart connectors: each <li> draws the horizontal line above
+   it (two halves, ::before and ::after) and each nested <ul> draws the
+   vertical drop from its manager. No measuring, so it stays right as
+   branches open and close. */
+.org-canvas {
+  background-color: rgb(var(--ui-surface-sunken));
+  background-image: radial-gradient(rgb(var(--ui-line-strong)) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+.org-tree, .org-tree ul {
+  display: flex;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+}
+.org-tree ul {
+  position: relative;
+  padding-top: 22px;
+}
+.org-tree li {
+  list-style: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 22px 10px 0;
+}
+.org-tree li::before,
+.org-tree li::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 50%;
+  width: 50%;
+  height: 22px;
+  border-top: 2px solid rgb(var(--ui-line-strong));
+}
+.org-tree li::after {
+  right: auto;
+  left: 50%;
+  border-left: 2px solid rgb(var(--ui-line-strong));
+}
+.org-tree li:only-child::before { display: none; }
+.org-tree li:only-child::after { border-top: 0; }
+.org-tree li:first-child::before,
+.org-tree li:last-child::after { border: 0 none; }
+.org-tree li:last-child::before {
+  border-right: 2px solid rgb(var(--ui-line-strong));
+  border-radius: 0 10px 0 0;
+}
+.org-tree li:first-child::after { border-radius: 10px 0 0 0; }
+.org-tree ul::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  height: 22px;
+  border-left: 2px solid rgb(var(--ui-line-strong));
+}
+/* Top level: several roots sit side by side with no line joining them. */
+.org-tree.org-roots { gap: 40px; align-items: flex-start; }
+.org-tree.org-roots > li { padding-top: 0; }
+.org-tree.org-roots > li::before,
+.org-tree.org-roots > li::after { display: none; }
+/* A manager whose 3+ reports have no reports of their own: list them in a
+   column (a centred elbow, then a spine with a stub to each card) instead of
+   one long row. Keeps wide teams narrow. */
+.org-tree ul.org-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: center;
+  padding-top: 14px;
+}
+.org-tree ul.org-stack::before { height: 14px; }
+.org-tree ul.org-stack::after {
+  content: '';
+  position: absolute;
+  top: 14px;
+  left: 0;
+  width: 50%;
+  border-top: 2px solid rgb(var(--ui-line-strong));
+}
+.org-tree ul.org-stack > li {
+  padding: 10px 0 0 24px;
+  align-items: flex-start;
+}
+.org-tree ul.org-stack > li::before {
+  display: block;
+  top: 0;
+  left: 0;
+  right: auto;
+  width: 0;
+  height: 100%;
+  border: 0 none;
+  border-left: 2px solid rgb(var(--ui-line-strong));
+  border-radius: 0;
+}
+.org-tree ul.org-stack > li:last-child::before { height: 48px; border-radius: 0 0 0 8px; }
+.org-tree ul.org-stack > li::after {
+  display: block;
+  top: 48px;
+  left: 0;
+  width: 24px;
+  height: 0;
+  border: 0 none;
+  border-top: 2px solid rgb(var(--ui-line-strong));
+  border-radius: 0;
+}

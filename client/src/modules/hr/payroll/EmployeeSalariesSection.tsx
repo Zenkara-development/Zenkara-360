@@ -110,7 +110,7 @@ export function PayslipLines({ lines, totals, currencyMoney }: { lines: Line[]; 
 }
 
 export function EmployeeSalariesSection() {
-  const { money, date } = useFormat();
+  const { moneyIn, date } = useFormat();
   const { data: salaries, isLoading } = useEmployeeSalaries();
   const { data: comps } = useSalaryComponents();
   const { data: cycles } = usePayrollCycles();
@@ -143,6 +143,8 @@ export function EmployeeSalariesSection() {
   /* Typing a CTC re-fills Basic and Other Allowances from it, which is what
      moves the live preview; every line can still be edited afterwards. */
   const [split, setSplit] = useState<CtcSplit | null>(null);
+  // The form saves in the salary's currency (a new salary gets the server's default, INR).
+  const money = (v: number | string | null | undefined) => moneyIn(v, editing?.currency);
   const changeCtc = (value: string) => {
     setCtc(value);
     const annual = Number(value);
@@ -182,8 +184,8 @@ export function EmployeeSalariesSection() {
             { key: 'emp', header: 'Employee', cell: s => (
               <div className="flex items-center gap-2 min-w-0"><Avatar name={s.user.name} src={s.user.avatarUrl ?? undefined} size="sm" /><div className="min-w-0"><p className="text-sm font-medium text-fg truncate">{s.user.name}</p><p className="text-xs text-fg-subtle truncate">{s.user.department || s.user.email}</p></div></div>) },
             { key: 'cycle', header: 'Cycle', cell: s => <Badge variant="gray">{s.payrollCycle?.name ?? 'Default'}</Badge> },
-            { key: 'basic', header: 'Basic', align: 'right', cell: s => <span className="tabular-nums">{s.overrides?.BASIC?.amount != null ? money(s.overrides.BASIC.amount) : '—'}</span> },
-            { key: 'ctc', header: 'CTC / yr', align: 'right', hideBelow: 'sm', cell: s => <span className="tabular-nums text-fg-muted">{s.ctcAnnual ? money(s.ctcAnnual) : '—'}</span> },
+            { key: 'basic', header: 'Basic', align: 'right', cell: s => <span className="tabular-nums">{s.overrides?.BASIC?.amount != null ? moneyIn(s.overrides.BASIC.amount, s.currency) : '—'}</span> },
+            { key: 'ctc', header: 'CTC / yr', align: 'right', hideBelow: 'sm', cell: s => <span className="tabular-nums text-fg-muted">{s.ctcAnnual ? moneyIn(s.ctcAnnual, s.currency) : '—'}</span> },
             { key: 'from', header: 'Effective', hideBelow: 'md', cell: s => <span className="text-xs text-fg-subtle">{date(s.effectiveFrom)}</span> },
             { key: 'actions', header: '', align: 'right', cell: s => <IconButton label="Revise" icon={<Pencil size={13} />} onClick={() => openEdit(s)} /> },
           ]}

@@ -10,8 +10,10 @@ export function authenticatePortal(req: PortalRequest, res: Response, next: Next
   if (!auth?.startsWith('Bearer ')) return res.status(401).json({ error: 'Portal token required' });
   const token = auth.slice(7);
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET!) as any;
-    if (payload.iss !== 'portal') return res.status(401).json({ error: 'Invalid portal token' });
+    const payload = jwt.verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] }) as any;
+    if (payload.iss !== 'portal' || typeof payload.sub !== 'string' || typeof payload.orgId !== 'string' || !payload.orgId) {
+      return res.status(401).json({ error: 'Invalid portal token' });
+    }
     req.portal = { portalUserId: payload.sub, orgId: payload.orgId };
     next();
   } catch {

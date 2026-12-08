@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
-import { MapContainer, TileLayer, Circle, Polygon, CircleMarker, Polyline, Popup, Tooltip, useMap } from 'react-leaflet';
+import { MapContainer, Circle, Polygon, CircleMarker, Polyline, Popup, Tooltip, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
+import { BaseMapLayer } from '../../shared/BaseMapLayer';
 import { Crosshair, RefreshCw, MapPin, Clock, Route } from 'lucide-react';
 import { api } from '../../api/client';
 import { Card, CardHeader, Button, Badge, Avatar, Alert, EmptyState, SkeletonCard, Input } from '../../shared/components';
 import { useFormat } from '../../hooks/useFormat';
 import { polygonToPoints } from './attendance/PolygonGeofenceEditor';
+import { InfoWindow } from '@vis.gl/react-google-maps';
+import { hasGoogleMaps, GMap, GCircle, GPolygon, GPolyline, GDot, GFitBounds } from '../../shared/maps/GoogleMapKit';
 
 interface Office {
   id: string; name: string; latitude: number; longitude: number; radiusMeters: number;
@@ -50,6 +53,8 @@ function FitBounds({ points }: { points: [number, number][] }) {
 export function LiveMap() {
   const { time } = useFormat();
   const [selected, setSelected] = useState<string | null>(null);
+  // Google map: whose details pop-up is open.
+  const [popupFor, setPopupFor] = useState<string | null>(null);
   const [date, setDate] = useState(today());
   const { data, isLoading, error, refetch, isFetching } = useQuery<Live>({
     queryKey: ['attendance-live'],
@@ -114,46 +119,86 @@ export function LiveMap() {
           {points.length === 0 ? (
             <EmptyState icon={<MapPin />} title="Nothing to show yet" description="Positions appear here while employees are checked in with the app open. Add an office location in HR Settings to see the geofence." />
           ) : (
-            <MapContainer center={points[0]} zoom={14} scrollWheelZoom className="h-full w-full">
-              <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" />
-              <FitBounds points={selected && trailPts.length ? trailPts : points} />
-              {officeShapes.map(({ office: o, isPolygon, positions }) => (
-                isPolygon ? (
-                  <Polygon key={o.id} positions={positions} pathOptions={{ color: '#4f46e5', fillColor: '#4f46e5', fillOpacity: 0.08, weight: 1.5 }}>
-                    <Tooltip direction="top" permanent={false}>{o.name} · boundary</Tooltip>
-                  </Polygon>
-                ) : (
-                  <Circle key={o.id} center={[o.latitude, o.longitude]} radius={o.radiusMeters} pathOptions={{ color: '#4f46e5', fillColor: '#4f46e5', fillOpacity: 0.08, weight: 1.5 }}>
-                    <Tooltip direction="top" permanent={false}>{o.name} · {o.radiusMeters} m</Tooltip>
-                  </Circle>
-                )
-              ))}
-              {selected && trailPts.length > 1 && (
-                <Polyline positions={trailPts} pathOptions={{ color: '#4f46e5', weight: 3, opacity: 0.7, dashArray: '6 6' }} />
-              )}
-              {selected && trail?.pings.map((p, i) => (
-                <CircleMarker key={i} center={[p.lat, p.lng]} radius={3} pathOptions={{ color: p.inside ? '#16a34a' : '#d97706', fillOpacity: 0.9, weight: 0 }}>
-                  <Tooltip>{time(p.at)}{p.accuracy != null ? ` · ±${Math.round(p.accuracy)} m` : ''}</Tooltip>
-                </CircleMarker>
-              ))}
-              {people.filter(p => p.lat != null && p.lng != null).map(p => (
-                <CircleMarker
-                  key={p.user.id}
-                  center={[p.lat!, p.lng!]}
-                  radius={selected === p.user.id ? 11 : 8}
-                  pathOptions={{ color: '#ffffff', weight: 2, fillColor: colour(p), fillOpacity: 1 }}
-                  eventHandlers={{ click: () => setSelected(p.user.id) }}
-                >
-                  <Popup>
-                    <div className="text-[12.5px]">
-                      <p className="font-semibold">{p.user.name}</p>
-                      <p>{p.stale ? 'No recent fix' : p.inside ? 'At the office' : 'Away from office'}{p.nearestOffice ? ` · ${p.nearestOffice.distanceMeters} m from ${p.nearestOffice.name}` : ''}</p>
-                      <p className="text-gray-500">Seen {ago(p.seenAt)} · checked in {time(p.checkInAt)}</p>
-                    </div>
-                  </Popup>
-                </CircleMarker>
-              ))}
-            </MapContainer>
+            hasGoogleMaps ? (
+              <GMap center={{ lat: points[0][0], lng: points[0][1] }} zoom={14}>
+                <GFitBounds
+                  points={(selected && trailPts.length ? trailPts : points).map(([lat, lng]) => ({ lat, lng }))}
+                  padding={40} maxZoom={16} singleZoom={15}
+                />
+                {officeShapes.map(({ office: o, isPolygon, positions }) => (
+                  isPolygon
+                    ? <GPolygon key={o.id} path={positions.map(([lat, lng]) => ({ lat, lng }))} fillOpacity={0.08} weight={1.5} />
+                    : <GCircle key={o.id} center={{ lat: o.latitude, lng: o.longitude }} radius={o.radiusMeters} fillOpacity={0.08} weight={1.5} />
+                ))}
+                {selected && trailPts.length > 1 && (
+                  <GPolyline path={trailPts.map(([lat, lng]) => ({ lat, lng }))} dashed weight={3} opacity={0.7} />
+                )}
+                {selected && trail?.pings.map((p, i) => (
+                  <GDot key={i} position={{ lat: p.lat, lng: p.lng }} size={3} borderWidth={0}
+                    color={p.inside ? '#16a34a' : '#d97706'}
+                    title={`${time(p.at)}${p.accuracy != null ? ` · ±${Math.round(p.accuracy)} m` : ''}`} />
+                ))}
+                {people.filter(p => p.lat != null && p.lng != null).map(p => (
+                  <GDot key={p.user.id} position={{ lat: p.lat!, lng: p.lng! }}
+                    size={selected === p.user.id ? 11 : 8} color={colour(p)} title={p.user.name} zIndex={20}
+                    onClick={() => { setSelected(p.user.id); setPopupFor(p.user.id); }} />
+                ))}
+                {(() => {
+                  const p = people.find(x => x.user.id === popupFor && x.lat != null && x.lng != null);
+                  if (!p) return null;
+                  return (
+                    <InfoWindow position={{ lat: p.lat!, lng: p.lng! }} pixelOffset={[0, -10]} onCloseClick={() => setPopupFor(null)}>
+                      <div className="text-[12.5px] text-gray-900">
+                        <p className="font-semibold">{p.user.name}</p>
+                        <p>{p.stale ? 'No recent fix' : p.inside ? 'At the office' : 'Away from office'}{p.nearestOffice ? ` · ${p.nearestOffice.distanceMeters} m from ${p.nearestOffice.name}` : ''}</p>
+                        <p className="text-gray-500">Seen {ago(p.seenAt)} · checked in {time(p.checkInAt)}</p>
+                      </div>
+                    </InfoWindow>
+                  );
+                })()}
+              </GMap>
+            ) : (
+              <MapContainer center={points[0]} zoom={14} scrollWheelZoom className="h-full w-full">
+                <BaseMapLayer />
+                <FitBounds points={selected && trailPts.length ? trailPts : points} />
+                {officeShapes.map(({ office: o, isPolygon, positions }) => (
+                  isPolygon ? (
+                    <Polygon key={o.id} positions={positions} pathOptions={{ color: '#4f46e5', fillColor: '#4f46e5', fillOpacity: 0.08, weight: 1.5 }}>
+                      <Tooltip direction="top" permanent={false}>{o.name} · boundary</Tooltip>
+                    </Polygon>
+                  ) : (
+                    <Circle key={o.id} center={[o.latitude, o.longitude]} radius={o.radiusMeters} pathOptions={{ color: '#4f46e5', fillColor: '#4f46e5', fillOpacity: 0.08, weight: 1.5 }}>
+                      <Tooltip direction="top" permanent={false}>{o.name} · {o.radiusMeters} m</Tooltip>
+                    </Circle>
+                  )
+                ))}
+                {selected && trailPts.length > 1 && (
+                  <Polyline positions={trailPts} pathOptions={{ color: '#4f46e5', weight: 3, opacity: 0.7, dashArray: '6 6' }} />
+                )}
+                {selected && trail?.pings.map((p, i) => (
+                  <CircleMarker key={i} center={[p.lat, p.lng]} radius={3} pathOptions={{ color: p.inside ? '#16a34a' : '#d97706', fillOpacity: 0.9, weight: 0 }}>
+                    <Tooltip>{time(p.at)}{p.accuracy != null ? ` · ±${Math.round(p.accuracy)} m` : ''}</Tooltip>
+                  </CircleMarker>
+                ))}
+                {people.filter(p => p.lat != null && p.lng != null).map(p => (
+                  <CircleMarker
+                    key={p.user.id}
+                    center={[p.lat!, p.lng!]}
+                    radius={selected === p.user.id ? 11 : 8}
+                    pathOptions={{ color: '#ffffff', weight: 2, fillColor: colour(p), fillOpacity: 1 }}
+                    eventHandlers={{ click: () => setSelected(p.user.id) }}
+                  >
+                    <Popup>
+                      <div className="text-[12.5px]">
+                        <p className="font-semibold">{p.user.name}</p>
+                        <p>{p.stale ? 'No recent fix' : p.inside ? 'At the office' : 'Away from office'}{p.nearestOffice ? ` · ${p.nearestOffice.distanceMeters} m from ${p.nearestOffice.name}` : ''}</p>
+                        <p className="text-gray-500">Seen {ago(p.seenAt)} · checked in {time(p.checkInAt)}</p>
+                      </div>
+                    </Popup>
+                  </CircleMarker>
+                ))}
+              </MapContainer>
+            )
           )}
         </div>
       </Card>

@@ -2,14 +2,15 @@
 import { Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../utils/prisma';
+import { isOrgWide } from '../../../middleware/requireAccess';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { AppError } from '../../../middleware/errorHandler';
 import { logAction } from '../../../utils/auditLog';
 import { sseManager, SSEEvent } from '../../../utils/sse';
-import { computeDays, periodSummary, ensureDefaultGroup, audit, parseDateOnly, dateKey, policyForUser } from '../../../utils/attendanceRegister';
+import { computeDays, periodSummary, summariseDays, ensureDefaultGroup, audit, parseDateOnly, dateKey, policyForUser, todayIn } from '../../../utils/attendanceRegister';
 import { DEFAULT_LATE_BANDS } from '../../../utils/attendanceEngine';
+import { getPermCtx } from '../../../utils/permissions';
 
-const MANAGER_ROLES = ['SUPER_ADMIN', 'IT_MANAGER', 'CRM_MANAGER'];
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 // ─── Policy groups ───────────────────────────────────────────────────────────
@@ -32,6 +33,12 @@ const GroupSchema = z.object({
   lateAllowedPerMonth: z.coerce.number().int().min(0).max(31).optional(),
   lateConversionEvery: z.coerce.number().int().min(1).max(31).optional(),
   lateConversionUnit: z.enum(['HALF_DAY', 'LOP', 'NONE']).optional(),
+  lateWaivedIfHoursMet: z.boolean().optional(),
+  lateWarningEnabled: z.boolean().optional(),
+  lateWarningLimit: z.coerce.number().int().min(1).max(31).optional(),
+  lateWarningAction: z.enum(['HALF_DAY', 'ABSENT']).optional(),
+  earlyCheckoutReasonEnabled: z.boolean().optional(),
+  earlyCheckoutReasonMinutes: z.coerce.number().int().min(0).max(720).optional(),
   weeklyOffs: z.array(z.number().int().min(0).max(6)).optional(),
   assumeShiftEndOnMissingCheckout: z.boolean().optional(),
   applicability: z.object({ departmentIds: z.array(z.string()).optional(), locationIds: z.array(z.string()).optional(), employmentTypes: z.array(z.string()).optional(), userIds: z.array(z.string()).optional() }).nullable().optional(),
@@ -55,12 +62,18 @@ export async function saveGroup(req: AuthRequest, res: Response, next: NextFunct
       if (!ordered || data.lateBands[data.lateBands.length - 1].untilMinutes !== null) throw new AppError(400, 'Late bands must be in increasing order and the last band must be "and after"');
     }
     const id = req.params.id;
-    if (data.isDefault) await prisma.attendancePolicyGroup.updateMany({ where: { orgId }, data: { isDefault: false } });
+    // Check the group is ours *before* writing anything — updating by id alone
+    // and checking afterwards let one organisation overwrite another's group.
+    if (id && !(await prisma.attendancePolicyGroup.findFirst({ where: { id, orgId }, select: { id: true } }))) {
+      throw new AppError(404, 'Policy group not found');
+    }
     const payload: any = { ...data, applicability: data.applicability === null ? undefined : data.applicability };
-    const group = id
-      ? await prisma.attendancePolicyGroup.update({ where: { id }, data: payload })
-      : await prisma.attendancePolicyGroup.create({ data: { orgId, ...payload } });
-    if (group.orgId !== orgId) throw new AppError(404, 'Policy group not found');
+    const group = await prisma.$transaction(async tx => {
+      if (data.isDefault) await tx.attendancePolicyGroup.updateMany({ where: { orgId, ...(id ? { id: { not: id } } : {}) }, data: { isDefault: false } });
+      return id
+        ? tx.attendancePolicyGroup.update({ where: { id }, data: payload })
+        : tx.attendancePolicyGroup.create({ data: { orgId, ...payload } });
+    });
     logAction(req.user!.id, id ? 'UPDATE' : 'CREATE', 'AttendancePolicyGroup', group.id, data);
     res.json(group);
   } catch (err) { next(err); }
@@ -106,11 +119,14 @@ export async function saveHoliday(req: AuthRequest, res: Response, next: NextFun
     const orgId = req.user!.orgId;
     const data = HolidaySchema.parse(req.body);
     const payload = { date: parseDateOnly(data.date), name: data.name, locationIds: data.locationIds ?? [], isOptional: data.isOptional ?? false };
-    const h = req.params.id
-      ? await prisma.holiday.update({ where: { id: req.params.id }, data: payload })
-      : await prisma.holiday.create({ data: { orgId, ...payload } });
-    if (h.orgId !== orgId) throw new AppError(404, 'Holiday not found');
-    res.json(h);
+    if (req.params.id) {
+      // Check ownership BEFORE writing — the old code updated by id first and
+      // only then compared orgId, so another org's holiday was already changed.
+      const existing = await prisma.holiday.findFirst({ where: { id: req.params.id, orgId }, select: { id: true } });
+      if (!existing) throw new AppError(404, 'Holiday not found');
+      return res.json(await prisma.holiday.update({ where: { id: existing.id }, data: payload }));
+    }
+    res.json(await prisma.holiday.create({ data: { orgId, ...payload } }));
   } catch (err) { next(err); }
 }
 
@@ -145,21 +161,48 @@ function rangeFromQuery(q: Record<string, string>) {
 export async function register(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const orgId = req.user!.orgId;
-    const isManager = MANAGER_ROLES.includes(req.user!.role);
+    const isManager = await isOrgWide(req, 'hr.attendance.read');
     const q = req.query as Record<string, string>;
     const { from, to } = rangeFromQuery(q);
     if (to.getTime() - from.getTime() > 62 * 86_400_000) throw new AppError(400, 'Range too large (max 62 days)');
-    const users = isManager && !q.userId
-      ? await prisma.user.findMany({ where: { orgId, isActive: true, role: { not: 'EMPLOYEE' } }, select: { id: true, name: true, avatarUrl: true, department: true }, orderBy: { name: 'asc' } })
-      : await prisma.user.findMany({ where: { orgId, id: isManager && q.userId ? q.userId : req.user!.id }, select: { id: true, name: true, avatarUrl: true, department: true } });
-    const includeEmployees = isManager && !q.userId && q.includeEmployees === '1';
-    const list = includeEmployees ? await prisma.user.findMany({ where: { orgId, isActive: true }, select: { id: true, name: true, avatarUrl: true, department: true }, orderBy: { name: 'asc' } }) : users;
-    const rows = [];
-    for (const u of list) {
-      const { days, group } = await computeDays(orgId, u.id, from, to);
-      const summary = await periodSummary(orgId, u.id, from, to);
-      rows.push({ user: u, policyGroup: group.name, days: days.map(d => ({ date: dateKey(d.date), status: d.status, source: d.source, paidFraction: Number(d.paidFraction), workedMinutes: d.workedMinutes, lateMinutes: d.lateMinutes, earlyMinutes: d.earlyMinutes, overtimeMinutes: d.overtimeMinutes, firstInAt: d.firstInAt, lastOutAt: d.lastOutAt, reason: d.reason, notes: d.notes, leaveRequestId: d.leaveRequestId })), summary });
+    const sel = { id: true, name: true, avatarUrl: true, department: true } as const;
+    let list;
+    if (isManager) {
+      const users = !q.userId
+        ? await prisma.user.findMany({ where: { orgId, isActive: true, role: { not: 'EMPLOYEE' } }, select: sel, orderBy: { name: 'asc' } })
+        : await prisma.user.findMany({ where: { orgId, id: q.userId }, select: sel });
+      const includeEmployees = !q.userId && q.includeEmployees === '1';
+      list = includeEmployees ? await prisma.user.findMany({ where: { orgId, isActive: true }, select: sel, orderBy: { name: 'asc' } }) : users;
+    } else {
+      // A TL / manager sees their reports (scope=team); everyone else only themselves.
+      const team = (await getPermCtx(req.user!)).reportUserIds;
+      if (q.userId && q.userId !== req.user!.id && !team.includes(q.userId)) throw new AppError(403, 'You can only see your own team');
+      const ids = q.userId ? [q.userId] : q.scope === 'team' && team.length ? team : [req.user!.id];
+      list = await prisma.user.findMany({ where: { orgId, id: { in: ids }, ...(ids.length > 1 ? { isActive: true } : {}) }, select: sel, orderBy: { name: 'asc' } });
     }
+    // One pass per person (it used to run twice: once for the days, again for the summary),
+    // a few people at a time instead of strictly one after another.
+    const rows: any[] = new Array(list.length);
+    let next_ = 0;
+    const worker = async () => {
+      for (let i = next_++; i < list.length; i = next_++) {
+        const u = list[i];
+        const { days, group, policy } = await computeDays(orgId, u.id, from, to);
+        // Days that haven't finished yet: after today, or today while the person
+        // hasn't come in or is still checked in. The engine calls them Absent;
+        // the register shows them as pending and leaves them out of the totals
+        // (payroll likewise assumes future days paid). HR corrections still count.
+        // Weekly offs, holidays and approved leave ahead still show; only the
+        // "Absent" the engine gives an unfinished day is replaced.
+        const cutoff = todayIn(policy.timezone).getTime();
+        const todayOpen = (d: any) => d.date.getTime() === cutoff && (d.status === 'ABSENT' || (!!d.firstInAt && !d.lastOutAt));
+        const isPending = (d: any) => d.source !== 'MANUAL' && ((d.date.getTime() > cutoff && d.status === 'ABSENT') || todayOpen(d));
+        const counted = days.filter(d => d.source === 'MANUAL' || (d.date.getTime() <= cutoff && !todayOpen(d)));
+        const summary = { ...summariseDays(policy, counted), policyGroupName: group.name };
+        rows[i] = { user: u, policyGroup: group.name, days: days.map(d => ({ date: dateKey(d.date), status: d.status, pending: isPending(d), source: d.source, paidFraction: Number(d.paidFraction), workedMinutes: d.workedMinutes, lateMinutes: d.lateMinutes, earlyMinutes: d.earlyMinutes, overtimeMinutes: d.overtimeMinutes, firstInAt: d.firstInAt, lastOutAt: d.lastOutAt, reason: d.reason, notes: d.notes, leaveRequestId: d.leaveRequestId })), summary };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, list.length) }, worker));
     res.json({ from: dateKey(from), to: dateKey(to), rows });
   } catch (err) { next(err); }
 }
@@ -169,7 +212,11 @@ export async function summary(req: AuthRequest, res: Response, next: NextFunctio
   try {
     const q = req.query as Record<string, string>;
     const { from, to } = rangeFromQuery(q);
-    const userId = MANAGER_ROLES.includes(req.user!.role) && q.userId ? q.userId : req.user!.id;
+    let userId = req.user!.id;
+    if (q.userId && q.userId !== userId) {
+      const allowed = (await isOrgWide(req, 'hr.attendance.read')) || (await getPermCtx(req.user!)).reportUserIds.includes(q.userId);
+      if (allowed) userId = q.userId;
+    }
     res.json(await periodSummary(req.user!.orgId, userId, from, to));
   } catch (err) { next(err); }
 }
@@ -244,7 +291,7 @@ export async function resetDay(req: AuthRequest, res: Response, next: NextFuncti
 export async function auditHistory(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const q = req.query as Record<string, string>;
-    const isManager = MANAGER_ROLES.includes(req.user!.role);
+    const isManager = await isOrgWide(req, 'hr.attendance.read');
     const userId = isManager ? q.userId : req.user!.id;
     const rows = await prisma.attendanceAudit.findMany({
       where: { orgId: req.user!.orgId, ...(userId ? { userId } : {}) },

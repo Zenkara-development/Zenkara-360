@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { validateRecordData } from '../modules/custom-modules/customModules.service';
 import { runWorkflows } from './workflow-engine';
+import { assertPublicHttpUrl } from './ssrfGuard';
 
 // Same setInterval-poller shape as scheduler.ts (see comment there) — one
 // Node process, one periodic DB scan, no job queue. Checked every minute;
@@ -31,7 +32,12 @@ async function runSyncForConfig(configId: string): Promise<void> {
       headers['Authorization'] = `Bearer ${config.authValue}`;
     }
 
-    const res = await fetch(config.url, { method: config.method || 'GET', headers });
+    // Admin-supplied URL whose response body gets imported — block private /
+    // metadata addresses (SSRF) and refuse redirects, which could otherwise
+    // bounce a public URL onto an internal one after the check.
+    await assertPublicHttpUrl(config.url);
+    const res = await fetch(config.url, { method: config.method || 'GET', headers, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) throw new Error(`Redirects are not followed (HTTP ${res.status}) — use the final URL`);
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
     const json = await res.json();
     const list = getByPath(json, config.recordPath);

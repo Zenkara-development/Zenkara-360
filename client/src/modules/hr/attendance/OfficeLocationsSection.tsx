@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { MapContainer, TileLayer, Polygon, Circle, useMap } from 'react-leaflet';
+import { MapContainer, Polygon, Circle, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
+import { BaseMapLayer } from '../../../shared/BaseMapLayer';
 import {
   Building2, Plus, Pencil, Trash2, MapPin, Wifi, ScanLine, Users, ChevronDown, ChevronRight,
 } from 'lucide-react';
@@ -12,6 +13,7 @@ import {
 import { useFormat } from '../../../hooks/useFormat';
 import { polygonCentroid, formatArea } from '../../../shared/geo';
 import { PolygonGeofenceEditor, polygonToPoints, type EditorPolygon } from './PolygonGeofenceEditor';
+import { hasGoogleMaps, GMap, GCircle, GPolygon, GFitBounds, circleBounds } from '../../../shared/maps/GoogleMapKit';
 
 /**
  * Office locations — the admin's view of the geofences that decide who may
@@ -100,6 +102,21 @@ function OfficeBoundaryPreview({ office }: { office: OfficeLocation }) {
   const center = points.length >= 3
     ? polygonCentroid(points)
     : { lat: office.latitude, lng: office.longitude };
+  if (hasGoogleMaps) {
+    const fit = points.length >= 3
+      ? points
+      : office.radiusMeters > 0 ? circleBounds(center, office.radiusMeters) : [center];
+    return (
+      <div className="h-24 w-full rounded-card overflow-hidden border border-line-subtle" data-map="google">
+        <GMap center={center} zoom={16} interactive={false}>
+          <GFitBounds points={fit} padding={12} maxZoom={17} />
+          {points.length >= 3
+            ? <GPolygon path={points} fillOpacity={0.18} />
+            : <GCircle center={center} radius={office.radiusMeters} fillOpacity={0.12} weight={1.5} />}
+        </GMap>
+      </div>
+    );
+  }
   return (
     <div className="h-24 w-full rounded-card overflow-hidden border border-line-subtle">
       <MapContainer
@@ -112,10 +129,7 @@ function OfficeBoundaryPreview({ office }: { office: OfficeLocation }) {
         doubleClickZoom={false}
         className="h-full w-full"
       >
-        <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-          url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-        />
+        <BaseMapLayer />
         <FitToBoundary office={office} points={points} />
         {points.length >= 3 ? (
           <Polygon
@@ -206,7 +220,7 @@ export function OfficeLocationsSection() {
         ? api.patch(`/hr/attendance/office-locations/${editing.id}`, payload)
         : api.post('/hr/attendance/office-locations', payload);
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['office-locations'] }); closeModal(); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['office-locations'] }); qc.invalidateQueries({ queryKey: ['locations'] }); closeModal(); },
     onError: (err: any) => setError(err?.response?.data?.error || 'Could not save office location.'),
   });
 

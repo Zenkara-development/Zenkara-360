@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Clock, Plus, Pencil, Trash2 } from 'lucide-react';
-import { Card, CardHeader, Button, Modal, Badge, Field, Input, Select, Checkbox, Alert, SkeletonTable, IconButton } from '../../../shared/components';
+import { Card, CardHeader, Button, Modal, Badge, Field, Input, Select, Checkbox, Toggle, Alert, SkeletonTable, IconButton } from '../../../shared/components';
 import { useDepartments, useLocations } from '../../../api/people';
 import { usePolicyGroups, useSavePolicyGroup, useDeletePolicyGroup, type PolicyGroup, type LateBand } from '../../../api/attendanceAdmin';
 
@@ -13,7 +13,8 @@ const empty: Form = {
   name: '', isDefault: false, isActive: true, shiftStart: '09:00', shiftEnd: '18:00', timezone: null, graceMinutes: 15,
   lateBands: [{ untilMinutes: 60, status: 'LATE' }, { untilMinutes: 180, status: 'HALF_DAY' }, { untilMinutes: null, status: 'ABSENT' }],
   minFullDayMinutes: 480, minHalfDayMinutes: 240, earlyDepartureGraceMinutes: 15, earlyDepartureStatus: 'NONE', overtimeAfterMinutes: 0, overtimeMinMinutes: 30,
-  lateAllowedPerMonth: 3, lateConversionEvery: 3, lateConversionUnit: 'HALF_DAY', weeklyOffs: [0, 6], assumeShiftEndOnMissingCheckout: false,
+  lateAllowedPerMonth: 3, lateConversionEvery: 3, lateConversionUnit: 'HALF_DAY', weeklyOffs: [0, 6], assumeShiftEndOnMissingCheckout: false, lateWaivedIfHoursMet: false,
+  lateWarningEnabled: false, lateWarningLimit: 3, lateWarningAction: 'HALF_DAY', earlyCheckoutReasonEnabled: false, earlyCheckoutReasonMinutes: 10,
   departmentIds: [], locationIds: [], employmentTypes: [],
 };
 
@@ -57,7 +58,9 @@ export function PolicyGroupsSection() {
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap"><span className="text-sm font-medium text-fg">{g.name}</span>{g.isDefault && <Badge variant="accent">default</Badge>}{!g.isActive && <Badge variant="red">inactive</Badge>}</div>
                 <p className="text-xs text-fg-subtle mt-0.5 tabular-nums">{g.shiftStart}–{g.shiftEnd} · grace {g.graceMinutes}m · full day ≥ {Math.round(g.minFullDayMinutes / 60)}h · offs {(g.weeklyOffs ?? []).map(d => WEEKDAYS[d]).join(', ') || 'none'}
-                  {g.applicability?.locationIds?.length ? ` · ${g.applicability.locationIds.length} location(s)` : ''}{g.applicability?.departmentIds?.length ? ` · ${g.applicability.departmentIds.length} dept(s)` : ''}</p>
+                  {g.applicability?.locationIds?.length ? ` · ${g.applicability.locationIds.length} location(s)` : ''}{g.applicability?.departmentIds?.length ? ` · ${g.applicability.departmentIds.length} dept(s)` : ''}
+                  {g.lateWarningEnabled ? ` · ${g.lateWarningLimit} late warning${g.lateWarningLimit === 1 ? '' : 's'}/month, then ${g.lateWarningAction === 'ABSENT' ? 'absent' : 'half day'}` : ''}
+                  {g.earlyCheckoutReasonEnabled ? ` · reason if leaving > ${g.earlyCheckoutReasonMinutes}m early` : ''}</p>
               </div>
               <span className="inline-flex gap-1"><IconButton label="Edit" icon={<Pencil size={13} />} onClick={() => openEdit(g)} />{!g.isDefault && <IconButton label="Deactivate" tone="danger" icon={<Trash2 size={13} />} onClick={() => remove.mutate(g.id)} />}</span>
             </div>
@@ -101,10 +104,48 @@ export function PolicyGroupsSection() {
               </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <Field label="Lates allowed / month"><Input type="number" min={0} value={form.lateAllowedPerMonth} onChange={num('lateAllowedPerMonth')} /></Field>
-              <Field label="Every N extra lates ="><Input type="number" min={1} value={form.lateConversionEvery} onChange={num('lateConversionEvery')} /></Field>
-              <Field label="Converts to"><Select value={form.lateConversionUnit} onChange={e => set('lateConversionUnit', e.target.value as any)}><option value="HALF_DAY">Half day</option><option value="LOP">1 day LOP</option><option value="NONE">Nothing</option></Select></Field>
+              <Field label="Lates allowed / month"><Input type="number" min={0} value={form.lateAllowedPerMonth} onChange={num('lateAllowedPerMonth')} disabled={form.lateWarningEnabled} /></Field>
+              <Field label="Every N extra lates ="><Input type="number" min={1} value={form.lateConversionEvery} onChange={num('lateConversionEvery')} disabled={form.lateWarningEnabled} /></Field>
+              <Field label="Converts to"><Select value={form.lateConversionUnit} onChange={e => set('lateConversionUnit', e.target.value as any)} disabled={form.lateWarningEnabled}><option value="HALF_DAY">Half day</option><option value="LOP">1 day LOP</option><option value="NONE">Nothing</option></Select></Field>
             </div>
+            {form.lateWarningEnabled && <p className="text-[11.5px] text-fg-subtle -mt-1">The month-end conversion above is off while late warnings are on.</p>}
+
+            <div className="rounded-md border border-line-subtle p-3 space-y-3">
+              <Toggle
+                label="Late-arrival warnings"
+                hint="Each late arrival in a month is a warning (1 of N). Past the limit, that late day itself counts as a half day or absent, as you choose. The employee sees the warning when they check in; their reporting manager, team lead and HR are told when the limit is crossed. Turn off to use the month-end rule above instead."
+                checked={!!form.lateWarningEnabled}
+                onChange={v => set('lateWarningEnabled', v)}
+              />
+              {form.lateWarningEnabled && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Field label="Warnings allowed per month">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {[1, 2, 3, 4, 5].map(n => (
+                          <Button key={n} size="xs" variant={form.lateWarningLimit === n ? 'primary' : 'secondary'} onClick={() => set('lateWarningLimit', n)}>{n}</Button>
+                        ))}
+                        <Input type="number" min={1} max={31} value={form.lateWarningLimit} onChange={num('lateWarningLimit')} className="w-20" aria-label="Custom number of warnings" />
+                      </div>
+                    </Field>
+                    <Field label="After the limit, each late day counts as">
+                      <Select value={form.lateWarningAction} onChange={e => set('lateWarningAction', e.target.value as any)}>
+                        <option value="HALF_DAY">Half day (half pay)</option>
+                        <option value="ABSENT">Absent (no pay for the day)</option>
+                      </Select>
+                    </Field>
+                  </div>
+                  <p className="text-[12px] text-fg-muted">
+                    Late {form.lateWarningLimit <= 1 ? '1' : `1–${form.lateWarningLimit}`} in a month: warning only · late {form.lateWarningLimit + 1} onwards: {form.lateWarningAction === 'ABSENT' ? 'absent' : 'half day'} for that day. Counts restart on the 1st. Only arrivals in the "Late" band count; the other bands already decide the day.
+                  </p>
+                </>
+              )}
+            </div>
+            <Checkbox
+              label="Forgive a late arrival when the person stays back for the full shift length (e.g. on 9:00–18:00, came 10:00 and left 19:00): the day counts as Present, with no pay cut and no late mark"
+              checked={!!form.lateWaivedIfHoursMet}
+              onChange={e => set('lateWaivedIfHoursMet', e.target.checked)}
+            />
           </section>
 
           <section className="rounded-card border border-line-subtle p-3 space-y-3">
@@ -118,6 +159,24 @@ export function PolicyGroupsSection() {
               <Field label="Minimum overtime to count (min)"><Input type="number" min={0} value={form.overtimeMinMinutes} onChange={num('overtimeMinMinutes')} /></Field>
             </div>
             <Checkbox label="If check-out is missing, assume they left at shift end (otherwise the day is Absent)" checked={form.assumeShiftEndOnMissingCheckout} onChange={e => set('assumeShiftEndOnMissingCheckout', e.target.checked)} />
+            <div className="rounded-md border border-line-subtle p-3 space-y-3">
+              <Toggle
+                label="Ask for a reason when someone checks out early"
+                hint="Checking out close to the shift end is fine. Earlier than that, the employee must type a reason before the check-out goes through, and it is sent to their reporting manager, team lead and HR."
+                checked={!!form.earlyCheckoutReasonEnabled}
+                onChange={v => set('earlyCheckoutReasonEnabled', v)}
+              />
+              {form.earlyCheckoutReasonEnabled && (
+                <Field label="Reason needed when leaving more than (minutes) before shift end" hint={`Check-out before ${addMinutes(form.shiftEnd, -form.earlyCheckoutReasonMinutes)} needs a reason; from ${addMinutes(form.shiftEnd, -form.earlyCheckoutReasonMinutes)} on it doesn't.`}>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {[10, 15, 30, 60].map(n => (
+                      <Button key={n} size="xs" variant={form.earlyCheckoutReasonMinutes === n ? 'primary' : 'secondary'} onClick={() => set('earlyCheckoutReasonMinutes', n)}>{n < 60 ? `${n} min` : '1 hour'}</Button>
+                    ))}
+                    <Input type="number" min={0} max={720} value={form.earlyCheckoutReasonMinutes} onChange={num('earlyCheckoutReasonMinutes')} className="w-24" aria-label="Custom minutes" />
+                  </div>
+                </Field>
+              )}
+            </div>
           </section>
 
           <section className="rounded-card border border-line-subtle p-3 space-y-3">

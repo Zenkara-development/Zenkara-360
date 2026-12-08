@@ -405,6 +405,28 @@ export function useCan(permissionKey: string): boolean {
   return !!scope && scope !== 'NONE';
 }
 
+const MANAGER_ROLES = ['SUPER_ADMIN', 'IT_MANAGER', 'CRM_MANAGER'];
+
+/**
+ * "May I act on everyone's records here?" — true for the three manager roles
+ * (unchanged) and for any role granted `permissionKey` org-wide, e.g. HR
+ * Manager on hr.* keys. Mirrors isOrgWide() in server/src/middleware/requireAccess.ts.
+ */
+/** Salaries and payroll runs: the Super Admin, or a role holding the permission org-wide (HR). IT and Sales managers don't qualify by role. */
+export function usePayrollAdmin(role: string | undefined | null, permissionKey = 'hr.salary.read'): boolean {
+  const { data } = useMyPermissions();
+  if (role === 'SUPER_ADMIN') return true;
+  return data?.permissions?.[permissionKey] === 'ALL';
+}
+
+export function useOrgWide(role: string | undefined | null, permissionKey: string): boolean {
+  const { data } = useMyPermissions();
+  // IT and Sales managers are not HR: on HR keys only the Super Admin passes by role.
+  const byRole = role && MANAGER_ROLES.includes(role) && !(permissionKey.startsWith('hr.') && role !== 'SUPER_ADMIN');
+  if (byRole) return true;
+  return data?.permissions?.[permissionKey] === 'ALL';
+}
+
 /* /permissions/roles and /permissions/catalog are MANAGERS-only. `/permissions/me`
    above is deliberately *not* gated — every role is allowed to read its own
    permissions. Callers of these two pass `can.readRoles(role)`. */

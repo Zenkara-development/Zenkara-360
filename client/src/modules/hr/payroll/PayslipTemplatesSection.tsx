@@ -7,27 +7,36 @@ import {
 import { useDepartments, useLocations } from '../../../api/people';
 import {
   usePayslipTemplates, useSaveTemplate, useDeleteTemplate, useDuplicateTemplate, useTemplatePreview, downloadPdf,
-  type PayslipTemplate, type TemplateInput, type LayoutKey,
+  type PayslipTemplate, type TemplateInput, type LayoutKey, type TemplateExtras, type ExtrasMeta, EXTRAS_KEY,
 } from '../../../api/payslipTemplates';
 import { useDebounce } from '../../../hooks/useDebounce';
 import { HtmlPayslipDesigner } from './HtmlPayslipDesigner';
+import { PayslipExtrasEditor } from './PayslipExtrasEditor';
 
 const EMPLOYMENT_TYPES = ['FULL_TIME', 'PART_TIME', 'CONTRACT', 'INTERN', 'CONSULTANT', 'TEMPORARY'];
 const human = (s: string) => s.replace(/_/g, ' ').toLowerCase().replace(/^\w/, c => c.toUpperCase());
 
 type Nullable = 'companyName' | 'companyAddress' | 'logoUrl' | 'accentColor' | 'headerNote' | 'footerNote' | 'signatoryName' | 'signatureUrl';
-type Form = Omit<TemplateInput, 'showFields' | 'applicability' | Nullable> & Record<Nullable, string> & { showFields: Record<string, boolean>; departmentIds: string[]; locationIds: string[]; employmentTypes: string[] };
+type Form = Omit<TemplateInput, 'showFields' | 'applicability' | 'extras' | Nullable> & Record<Nullable, string> & { showFields: Record<string, boolean>; extras: TemplateExtras; departmentIds: string[]; locationIds: string[]; employmentTypes: string[] };
+
+/** The on/off switches only — the reserved `_custom` / `_extras` entries are edited separately. */
+const switchesOf = (sf: Record<string, unknown> | null | undefined): Record<string, boolean> =>
+  Object.fromEntries(Object.entries(sf ?? {}).filter(([k, v]) => !k.startsWith('_') && typeof v === 'boolean')) as Record<string, boolean>;
+const extrasOf = (sf: Record<string, unknown> | null | undefined): TemplateExtras => {
+  const x = (sf as any)?.[EXTRAS_KEY];
+  return { fields: Array.isArray(x?.fields) ? x.fields : [], sections: Array.isArray(x?.sections) ? x.sections : [] };
+};
 
 const emptyForm = (layout: LayoutKey = 'STANDARD'): Form => ({
   name: '', layout, isDefault: false, isActive: true, companyName: '', companyAddress: '', logoUrl: '', primaryColor: '#2563eb', accentColor: '',
   headerTitle: 'Payslip', headerNote: '', footerNote: '', showSignature: true, signatureLabel: 'Authorized Signatory', signatoryName: '', signatureUrl: '',
-  showFields: {}, departmentIds: [], locationIds: [], employmentTypes: [],
+  showFields: {}, extras: { fields: [], sections: [] }, departmentIds: [], locationIds: [], employmentTypes: [],
 });
 const fromTemplate = (t: PayslipTemplate): Form => ({
   name: t.name, layout: t.layout, isDefault: t.isDefault, isActive: t.isActive, companyName: t.companyName ?? '', companyAddress: t.companyAddress ?? '', logoUrl: t.logoUrl ?? '',
   primaryColor: t.primaryColor, accentColor: t.accentColor ?? '', headerTitle: t.headerTitle, headerNote: t.headerNote ?? '', footerNote: t.footerNote ?? '',
   showSignature: t.showSignature, signatureLabel: t.signatureLabel, signatoryName: t.signatoryName ?? '', signatureUrl: t.signatureUrl ?? '',
-  showFields: t.showFields ?? {}, departmentIds: t.applicability?.departmentIds ?? [], locationIds: t.applicability?.locationIds ?? [], employmentTypes: t.applicability?.employmentTypes ?? [],
+  showFields: switchesOf(t.showFields), extras: extrasOf(t.showFields), departmentIds: t.applicability?.departmentIds ?? [], locationIds: t.applicability?.locationIds ?? [], employmentTypes: t.applicability?.employmentTypes ?? [],
 });
 const toPayload = (f: Form): Partial<TemplateInput> => {
   const { departmentIds, locationIds, employmentTypes, ...rest } = f;
@@ -102,7 +111,7 @@ export function PayslipTemplatesSection() {
       {editing && data && (
         <TemplateEditor
           template={editing === 'new' ? null : editing}
-          layouts={data.layouts} fields={data.fields}
+          layouts={data.layouts} fields={data.fields} extrasMeta={data.extras}
           departments={departments?.data ?? []} locations={locations?.data ?? []}
           onClose={() => setEditing(null)}
         />
@@ -120,8 +129,8 @@ export function PayslipTemplatesSection() {
   );
 }
 
-function TemplateEditor({ template, layouts, fields, departments, locations, onClose }: {
-  template: PayslipTemplate | null; layouts: { key: LayoutKey; name: string; description: string; defaults: Record<string, boolean> }[];
+function TemplateEditor({ template, layouts, fields, extrasMeta, departments, locations, onClose }: {
+  template: PayslipTemplate | null; extrasMeta: ExtrasMeta; layouts: { key: LayoutKey; name: string; description: string; defaults: Record<string, boolean> }[];
   fields: { key: string; label: string; group: string; default: boolean }[]; departments: { id: string; name: string }[]; locations: { id: string; name: string }[]; onClose: () => void;
 }) {
   const save = useSaveTemplate();
@@ -215,6 +224,9 @@ function TemplateEditor({ template, layouts, fields, departments, locations, onC
                 </div>
               ))}
               <Button size="xs" variant="ghost" onClick={() => set('showFields', {})}>Reset to layout defaults</Button>
+              <div className="border-t border-line-subtle pt-4">
+                <PayslipExtrasEditor value={form.extras} onChange={v => set('extras', v)} meta={extrasMeta} />
+              </div>
             </div>
           )}
 
@@ -253,9 +265,9 @@ function Chips({ items, selected, onToggle, empty }: { items: { id: string; labe
 /** Tiny schematic of each layout so the picker reads at a glance. */
 function LayoutThumb({ layout, color }: { layout: LayoutKey; color: string }) {
   const band = layout === 'MODERN' || layout === 'BRANCH';
-  const boxed = layout === 'CORPORATE' || layout === 'COMPACT' || layout === 'STATEMENT';
+  const boxed = layout === 'CORPORATE' || layout === 'COMPACT' || layout === 'STATEMENT' || layout === 'CLASSIC';
   const one = layout === 'STATEMENT';
-  const mono = layout === 'MINIMAL';
+  const mono = layout === 'MINIMAL' || layout === 'GRID' || layout === 'CLASSIC';
   const c = mono ? '#6b7280' : color;
   return (
     <div className="w-full h-16 rounded bg-white border border-line-subtle p-1.5 flex flex-col gap-1" aria-hidden>

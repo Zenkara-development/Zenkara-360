@@ -1,24 +1,27 @@
 import { useState, useEffect, lazy, Suspense } from 'react';
+import { useOrgWide, useMyPermissions } from '../../api/work';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   PageHeader, PageBody, Card, CardHeader, Tabs, Button, Badge, Alert, Avatar,
-  DataTable, EmptyState, PastelStatCard, InlineSpinner,
+  DataTable, EmptyState, PastelStatCard, InlineSpinner, Modal, Textarea, Field,
 } from '../../shared/components';
+import { useMyPolicy } from '../../api/attendanceAdmin';
 import {
-  LogIn, LogOut, MapPin, Users, Clock, ScanFace,
-  CalendarDays, UserCheck, UserX, Plane, ClipboardCheck, LocateFixed,
+  LogIn, LogOut, MapPin, Users, Clock, ScanFace, LocateFixed,
+  UserCheck, UserX, Plane, CalendarDays, ClipboardCheck,
 } from 'lucide-react';
-import { useFormat } from '../../hooks/useFormat';
+import { useFormat, dateKeyIn } from '../../hooks/useFormat';
 import { FaceCaptureModal, type FaceSample } from '../../shared/components/FaceCaptureModal';
 import { useMyFaceState, useSubmitFaceReenrollment, type EffectiveFaceStatus } from '../../api/faceReenrollment';
 import { useMyLocation, useReportMyLocation } from '../../api/attendanceGeofence';
 import { formatDistance } from '../../shared/geo';
 import { RegisterSection } from './attendance/RegisterSection';
+import { MyAttendanceRequests, AttendanceRequestApprovals } from './attendance/RequestsSection';
 const LiveMap = lazy(() => import('./LiveMap').then(m => ({ default: m.LiveMap })));
+const OfficeMap = lazy(() => import('./OfficeMap').then(m => ({ default: m.OfficeMap })));
 
-const MANAGER_ROLES = ['SUPER_ADMIN', 'IT_MANAGER', 'CRM_MANAGER'];
 
 interface AttendanceRecord {
   id: string;
@@ -33,8 +36,29 @@ interface AttendanceRecord {
   checkOutFaceOk?: boolean | null;
   checkOutPassed?: boolean | null;
   checkOutSource?: string | null;
+  /** Set when the session was closed early with a reason (policy group setting). */
+  earlyCheckoutReason?: string | null;
+  earlyCheckoutMinutes?: number | null;
   source: string;
 }
+
+/** Minutes between `at` and the shift end, in the policy's time zone (0 at or after the end). Mirrors the server. */
+function minutesBeforeShiftEnd(p: { shiftStart: string; shiftEnd: string; timezone?: string }, at: Date): number {
+  const toMin = (s: string) => { const [h, m] = s.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+  let local: number;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: p.timezone || 'UTC', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(at);
+    local = (Number(parts.find(x => x.type === 'hour')?.value ?? 0) % 24) * 60 + Number(parts.find(x => x.type === 'minute')?.value ?? 0);
+  } catch { local = at.getHours() * 60 + at.getMinutes(); }
+  const start = toMin(p.shiftStart), end = toMin(p.shiftEnd);
+  const len = ((end - start + 1440) % 1440) || 1440;
+  const slack = len + Math.floor((1440 - len) / 2);
+  let r = (local - start + 1440) % 1440;
+  if (r > slack) r -= 1440;
+  return Math.max(0, len - r);
+}
+const fmtMins = (m: number) => { const h = Math.floor(m / 60), r = m % 60; return h ? `${h}h${r ? ` ${r}m` : ''}` : `${r}m`; };
+const EARLY_REASONS = ["Doctor's appointment", 'Feeling unwell', 'Family emergency', 'Client visit', 'Approved by my manager'];
 
 interface VerificationRule { location: boolean; network: boolean; face: boolean; mode: 'ALL' | 'ANY'; enforce: boolean }
 interface AttendancePolicy {
@@ -78,15 +102,10 @@ function sumWorkedMinutes(sessions: AttendanceRecord[], now: Date = new Date()):
   return total;
 }
 
-function isSameDay(iso: string, ref: Date) {
-  // Compare UTC days, not the device's. The server stamps
-  // AttendanceRecord.date via todayDateOnly() = Date.UTC(...), so a session
-  // belongs to a UTC calendar day. toDateString() resolves in the device
-  // timezone, so east of UTC every session between 00:00 local and the UTC
-  // rollover looked like "yesterday": today's list came back empty, Check
-  // Out disabled itself, and Check In then failed with "you're already
-  // checked in" because the server saw an open session the client did not.
-  return new Date(iso).toISOString().slice(0, 10) === new Date(ref).toISOString().slice(0, 10);
+/** A session still running: checked in, not out, and younger than the server's 20h open-session rule. */
+const OPEN_SESSION_MS = 20 * 3_600_000;
+function isOpenSession(r: { checkInAt: string | null; checkOutAt: string | null }, now: Date) {
+  return !!r.checkInAt && !r.checkOutAt && now.getTime() - new Date(r.checkInAt).getTime() < OPEN_SESSION_MS;
 }
 
 /** "location and network", "location or face", "no verification" */
@@ -120,12 +139,15 @@ function SessionChip({ session, compact = false }: { session: AttendanceRecord; 
       {fmtTime(session.checkInAt)}{compact ? '–' : ' – '}{session.checkOutAt ? fmtTime(session.checkOutAt) : 'now'}
       {session.checkOutSource === 'AUTO_GEOFENCE' && <span title="Checked out automatically after leaving the office" className="ml-1 text-warning">⤴</span>}
       {session.checkOutSource === 'AUTO_TIMEOUT' && <span title="Checked out automatically — app lost contact" className="ml-1 text-fg-subtle">⏱</span>}
+      {session.earlyCheckoutReason && (
+        <span title={`Left ${fmtMins(session.earlyCheckoutMinutes ?? 0)} early: ${session.earlyCheckoutReason}`} className="ml-1 text-warning font-medium">early</span>
+      )}
     </span>
   );
 }
 
 function CheckInWidget() {
-  const { time: fmtTime, timezone } = useFormat();
+  const { time: fmtTime, timezone, todayKey } = useFormat();
   const qc = useQueryClient();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState<'in' | 'out' | null>(null);
@@ -141,9 +163,23 @@ function CheckInWidget() {
     queryFn: () => api.get('/hr/attendance/me').then(r => r.data),
   });
   const { data: policy } = useAttendancePolicy();
+  // The person's own shift rules (policy group): early check-out reason, shift end.
+  const { data: shift } = useMyPolicy();
   const [face, setFace] = useState<{ mode: 'enrol' | 'verify'; action: 'in' | 'out' } | null>(null);
+  /** The early check-out dialog: minutes early (null = the server asked) and the typed reason. */
+  const [early, setEarly] = useState<{ minutes: number | null; reason: string; message?: string } | null>(null);
+  /** The reason given for this check-out, sent with it (also after a face capture). */
+  const [earlyReason, setEarlyReason] = useState<string | null>(null);
+  /** Shown after a check-in when it was late and the group uses late warnings. */
+  const [lateNotice, setLateNotice] = useState<{ tone: 'warning' | 'danger'; text: string } | null>(null);
   // Multiple sessions can exist today — sorted newest-first by the API.
-  const todaysSessions = (month || []).filter(r => isSameDay(r.date, now));
+  // A session's date is the calendar day in the org's time zone (stored as
+  // UTC midnight of that day), so compare it with today *there*, not the UTC
+  // date — between 00:00 and 05:30 IST those differ. A night shift that began
+  // yesterday is still "now" while it is open.
+  const today = todayKey(now);
+  const openSession = (month || []).find(r => isOpenSession(r, now)) ?? null;
+  const todaysSessions = (month || []).filter(r => r.date.slice(0, 10) === today || r === openSession);
   const lastSession = todaysSessions[0] ?? null;
   const isCheckedInNow = !!(lastSession?.checkInAt && !lastSession?.checkOutAt);
   const totalMinutesToday = sumWorkedMinutes(todaysSessions, now);
@@ -155,12 +191,25 @@ function CheckInWidget() {
     // Location is only requested when the rule uses it (or the network check, which is recorded alongside).
     let coords = { lat: 0, lng: 0 };
     if (needsLocation(action)) { const pos = await getPosition(); coords = { lat: pos.coords.latitude, lng: pos.coords.longitude }; }
-    await api.post(`/hr/attendance/check-${action}`, { ...coords, ...extra });
+    const res = await api.post(`/hr/attendance/check-${action}`, { ...coords, ...extra });
     qc.invalidateQueries({ queryKey: ['attendance-me'] });
+    if (action === 'out') setEarlyReason(null);
+    const w = action === 'in' ? res.data?.lateWarning : null;
+    setLateNotice(w ? {
+      tone: w.converted ? 'danger' : 'warning',
+      text: w.converted
+        ? `You're ${fmtMins(w.lateMinutes)} late. This is late arrival ${w.number} this month and only ${w.limit} warning${w.limit === 1 ? ' is' : 's are'} allowed, so today counts as ${w.action === 'ABSENT' ? 'absent' : 'a half day'}. Your manager and HR have been told.`
+        : `Late arrival warning ${w.number} of ${w.limit} this month (${fmtMins(w.lateMinutes)} late). ${w.number === w.limit ? `Next late arrival this month counts as ${w.action === 'ABSENT' ? 'absent' : 'a half day'}.` : `${w.limit - w.number} warning${w.limit - w.number === 1 ? '' : 's'} left.`}`,
+    } : null);
   }
 
-  async function handle(action: 'in' | 'out') {
+  async function handle(action: 'in' | 'out', reason: string | null = earlyReason) {
     setError('');
+    // Leaving early: ask for the reason first (the server enforces it too).
+    if (action === 'out' && !reason && shift?.earlyCheckoutReasonEnabled) {
+      const mins = minutesBeforeShiftEnd(shift, new Date());
+      if (mins > (shift.earlyCheckoutReasonMinutes ?? 10)) { setEarly({ minutes: mins, reason: '' }); return; }
+    }
     // When the rule includes a face, capture it up front (enrolling first if needed) —
     // the server then combines it with location/network per the org's AND/OR rule.
     if (ruleFor(action)?.face) {
@@ -169,9 +218,13 @@ function CheckInWidget() {
     }
     setBusy(action);
     try {
-      await postCheck(action);
+      await postCheck(action, action === 'out' && reason ? { earlyReason: reason } : {});
     } catch (err: any) {
       const code = err?.response?.data?.code;
+      if (code === 'EARLY_CHECKOUT_REASON') {
+        setEarly({ minutes: null, reason: '', message: err?.response?.data?.error });
+        return;
+      }
       if (code === 'FACE_NOT_ENROLLED' || code === 'FACE_REQUIRED') {
         qc.invalidateQueries({ queryKey: ['attendance-policy'] });
         setFace({ mode: code === 'FACE_NOT_ENROLLED' ? 'enrol' : 'verify', action });
@@ -197,7 +250,16 @@ function CheckInWidget() {
     }
     // Straight on to the actual check-in/out with the last sample so the user isn't asked twice
     const last = samples[samples.length - 1];
-    await postCheck(face.action, { faceDescriptor: last.descriptor, selfie: last.selfie });
+    await postCheck(face.action, { faceDescriptor: last.descriptor, selfie: last.selfie, ...(face.action === 'out' && earlyReason ? { earlyReason } : {}) });
+  }
+
+  /** The early check-out dialog's "Check out" button. */
+  function submitEarly() {
+    const reason = early?.reason.trim() ?? '';
+    if (reason.length < 3) return;
+    setEarly(null);
+    setEarlyReason(reason);
+    handle('out', reason);
   }
 
   return (
@@ -235,6 +297,7 @@ function CheckInWidget() {
       )}
 
       {error && <Alert tone="danger" className="mt-4 text-left">{error}</Alert>}
+      {lateNotice && <Alert tone={lateNotice.tone} className="mt-4 text-left">{lateNotice.text}</Alert>}
 
       <div className="flex gap-3 mt-5 justify-center flex-wrap">
         <Button
@@ -268,6 +331,26 @@ function CheckInWidget() {
         ) : <><MapPin size={11} /> Requires location access and being on-site</>}
         {' '}· check in/out as many times as you need in a day
       </p>
+
+      {early && (
+        <Modal open onClose={() => setEarly(null)} title="Checking out early" icon={<LogOut size={16} />} size="md"
+          footer={<><Button variant="secondary" onClick={() => setEarly(null)}>Cancel</Button><Button onClick={submitEarly} disabled={early.reason.trim().length < 3}>Check out</Button></>}>
+          <div className="space-y-3 text-left">
+            <p className="text-sm text-fg">
+              {early.minutes != null && shift
+                ? <>You're leaving <b>{fmtMins(early.minutes)}</b> before your shift ends at <b>{shift.shiftEnd}</b>.</>
+                : early.message ?? "You're leaving before your shift ends."}
+            </p>
+            <p className="text-xs text-fg-subtle">Your reason is sent to your reporting manager, team lead and HR.</p>
+            <div className="flex flex-wrap gap-1.5">
+              {EARLY_REASONS.map(r => <Button key={r} size="xs" variant={early.reason === r ? 'primary' : 'secondary'} onClick={() => setEarly({ ...early, reason: r })}>{r}</Button>)}
+            </div>
+            <Field label="Reason">
+              <Textarea rows={3} maxLength={500} autoFocus value={early.reason} placeholder="Why are you leaving early?" onChange={e => setEarly({ ...early, reason: e.target.value })} />
+            </Field>
+          </div>
+        </Modal>
+      )}
 
       {face && (
         <FaceCaptureModal
@@ -389,7 +472,7 @@ function MyOfficeStatusCard() {
  *
  * An employee may enrol their face for the first time, and they may *ask* to
  * replace it — but they can never remove or overwrite it themselves. A
- * replacement becomes a request that a Super Admin approves or rejects, and
+ * replacement becomes a request that HR or a Super Admin approves or rejects, and
  * the employee's current Face ID keeps working the whole time it waits.
  *
  * There is deliberately no Remove button here: deleting a Face ID is not a
@@ -508,7 +591,7 @@ function FaceIdCard() {
 
       {pending && (
         <Alert tone="warning" title="Pending Verification" className="mt-3">
-          Your new Face ID was submitted on {dateTime(request!.submittedAt)} and is waiting for a Super Admin to
+          Your new Face ID was submitted on {dateTime(request!.submittedAt)} and is waiting for HR or an admin to
           approve it. Your current Face ID is still active and still works at check-in.
         </Alert>
       )}
@@ -632,21 +715,24 @@ interface TodayRow {
 
 interface LeaveRequestRow { userId: string; startDate: string; endDate: string }
 
-/* Today's team roll plus who is on approved leave today. Both endpoints are
-   MANAGERS-only, so only the manager view calls this. */
-function useTeamToday(enabled: boolean) {
+/* Today's roll plus who is on approved leave today. HR / admins see the whole
+   org; a team lead or manager sees their own reports. */
+function useTeamToday(enabled: boolean, orgWide: boolean) {
+  const { timezone } = useFormat();
   const today = useQuery<TodayRow[]>({
     queryKey: ['attendance-today'],
     queryFn: () => api.get('/hr/attendance/today').then(r => r.data),
     enabled,
   });
+  const scope = orgWide ? 'org' : 'team';
   const leave = useQuery<LeaveRequestRow[]>({
-    queryKey: ['leave-requests', 'org', 'APPROVED'],
-    queryFn: () => api.get('/hr/leave/requests', { params: { scope: 'org', status: 'APPROVED' } }).then(r => r.data),
+    queryKey: ['leave-requests', scope, 'APPROVED'],
+    queryFn: () => api.get('/hr/leave/requests', { params: { scope, status: 'APPROVED' } }).then(r => r.data),
     enabled,
   });
-  // Leave dates are @db.Date (UTC midnight), so compare calendar days in UTC.
-  const todayKey = new Date().toISOString().slice(0, 10);
+  // Leave dates are @db.Date (UTC midnight of the calendar day), so compare
+  // with today's calendar date in the org's time zone.
+  const todayKey = dateKeyIn(timezone);
   const onLeave = new Set(
     (leave.data || [])
       .filter(l => l.startDate.slice(0, 10) <= todayKey && l.endDate.slice(0, 10) >= todayKey)
@@ -670,7 +756,6 @@ function fmtHoursPadded(minutes: number) {
 
 function TeamToday({ rows, onLeave, isLoading }: { rows: TodayRow[]; onLeave: Set<string>; isLoading: boolean }) {
   const { time: fmtTime } = useFormat();
-
   return (
     <Card padding="none" className="overflow-hidden">
       <DataTable<TodayRow>
@@ -747,71 +832,86 @@ function TeamToday({ rows, onLeave, isLoading }: { rows: TodayRow[]; onLeave: Se
   );
 }
 
+type AttTab = 'me' | 'team' | 'register' | 'approvals' | 'offices' | 'map';
+
 export default function AttendancePage() {
   const { user } = useAuth();
-  const { date: fmtDate } = useFormat();
-  const isManager = MANAGER_ROLES.includes(user?.role || '');
-  // Managers land on the team roll, as in the reference layout; everyone
-  // else only has their own attendance.
-  const [tab, setTab] = useState<'me' | 'team' | 'register' | 'map'>(isManager ? 'team' : 'me');
+  const orgWide = useOrgWide(user?.role, 'hr.attendance.read');
+  const { data: perms } = useMyPermissions();
+  // HR / admins see everyone; a TL or manager with reports sees their team.
+  const hasTeam = (perms?.directReports ?? 0) > 0;
+  const showTeam = orgWide || hasTeam;
+  const [tab, setTab] = useState<AttTab>('me');
   const { data: policy } = useAttendancePolicy();
-  const team = useTeamToday(isManager);
+  const items: { key: AttTab; label: string }[] = [
+    { key: 'me', label: 'My Attendance' },
+    ...(showTeam ? [
+      { key: 'team' as const, label: orgWide ? 'Today' : 'Team today' },
+      { key: 'register' as const, label: orgWide ? 'Register' : 'Team register' },
+      { key: 'approvals' as const, label: 'Approvals' },
+      { key: 'offices' as const, label: 'Office map' },
+    ] : []),
+    ...(orgWide && policy?.shareLiveLocation ? [{ key: 'map' as const, label: 'Live map' }] : []),
+  ];
+  const active = items.some(i => i.key === tab) ? tab : 'me';
+  const team = useTeamToday(showTeam, orgWide);
+  const { date: fmtDate } = useFormat();
 
   return (
     <div>
       <PageHeader
-        title={isManager ? 'Attendance Management' : 'My Attendance'}
+        title="Attendance"
         icon={Clock}
-        subtitle={isManager ? "Track your team's check-in, check-out and working hours." : 'Check in, check out and see your working hours.'}
+        subtitle="Mark and track daily attendance"
         actions={
           <>
             <span className="inline-flex items-center gap-2 h-ctl px-3.5 rounded-btn bg-surface border border-line shadow-ui-sm text-[13px] font-medium text-fg tabular-nums">
               <CalendarDays size={15} className="text-accent" /> {fmtDate(new Date())}
             </span>
             {/* Marking a day for someone is the Register's HR-correction flow. */}
-            {isManager && (
+            {orgWide && (
               <Button icon={<ClipboardCheck size={14} />} onClick={() => setTab('register')}>
                 Mark Attendance
               </Button>
             )}
           </>
         }
+        below={items.length > 1 ? (
+          <Tabs<AttTab>
+            aria-label="Attendance views"
+            variant="segmented"
+            value={active}
+            onChange={setTab}
+            items={items}
+          />
+        ) : undefined}
       />
 
-      <PageBody width="full" className={tab === 'me' ? 'max-w-5xl mx-auto' : 'max-w-7xl mx-auto'}>
-        {isManager && (
-          <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <PastelStatCard tone="blue"   icon={Users}     label="Total Employees" value={team.isLoading ? '…' : team.stats.total} />
-              <PastelStatCard tone="green"  icon={UserCheck} label="Present"         value={team.isLoading ? '…' : team.stats.present} />
-              <PastelStatCard tone="red"    icon={UserX}     label="Absent"          value={team.isLoading ? '…' : team.stats.absent} />
-              <PastelStatCard tone="purple" icon={Plane}     label="On Leave"        value={team.isLoading ? '…' : team.stats.onLeave} />
-            </div>
-            <Tabs<'me' | 'team' | 'register' | 'map'>
-              aria-label="Attendance views"
-              variant="pill"
-              value={tab}
-              onChange={setTab}
-              items={[
-                { key: 'team', label: 'Attendance' },
-                { key: 'register', label: 'Summary' },
-                { key: 'me', label: 'My Attendance' },
-                ...(policy?.shareLiveLocation ? [{ key: 'map' as const, label: 'Live map' }] : []),
-              ]}
-            />
-          </>
+      <PageBody width="full" className={active === 'map' || active === 'offices' || active === 'register' ? 'max-w-7xl mx-auto' : 'max-w-4xl mx-auto'}>
+        {showTeam && active !== 'me' && active !== 'offices' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
+            <PastelStatCard tone="blue"   icon={Users}     label={orgWide ? 'Total Employees' : 'My Team'} value={team.isLoading ? '…' : team.stats.total} />
+            <PastelStatCard tone="green"  icon={UserCheck} label="Present"  value={team.isLoading ? '…' : team.stats.present} />
+            <PastelStatCard tone="red"    icon={UserX}     label="Absent"   value={team.isLoading ? '…' : team.stats.absent} />
+            <PastelStatCard tone="purple" icon={Plane}     label="On Leave" value={team.isLoading ? '…' : team.stats.onLeave} />
+          </div>
         )}
-        {tab === 'me' ? (
+        {active === 'me' ? (
           <div className="space-y-5">
             <CheckInWidget />
             <MyOfficeStatusCard />
+            <MyAttendanceRequests />
             <FaceIdCard />
             <MyHistory />
             {user?.id && <RegisterSection canEdit={false} onlyUserId={user.id} />}
           </div>
-        ) : tab === 'register' ? (
-          <RegisterSection canEdit />
-        ) : tab === 'map' ? (
+        ) : active === 'register' ? (
+          orgWide ? <RegisterSection canEdit /> : <RegisterSection canEdit={false} team />
+        ) : active === 'approvals' ? (
+          <AttendanceRequestApprovals orgWide={orgWide} />
+        ) : active === 'offices' ? (
+          <Suspense fallback={<div className="p-6 text-[13px] text-fg-subtle">Loading map…</div>}><OfficeMap /></Suspense>
+        ) : active === 'map' ? (
           <Suspense fallback={<div className="p-6 text-[13px] text-fg-subtle">Loading map…</div>}><LiveMap /></Suspense>
         ) : (
           <TeamToday rows={team.rows} onLeave={team.onLeave} isLoading={team.isLoading} />

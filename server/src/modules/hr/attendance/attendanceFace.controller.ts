@@ -229,6 +229,17 @@ export async function getReenrollmentRequest(req: AuthRequest, res: Response, ne
 }
 
 /**
+ * HR may decide other people's re-enrolments, but not their own: otherwise an
+ * HR person could swap their own Face ID with nobody checking. A Super Admin
+ * has no one above them, so they may still decide their own.
+ */
+function assertNotOwnRequest(requesterId: string, req: AuthRequest) {
+  if (requesterId === req.user!.id && req.user!.role !== 'SUPER_ADMIN') {
+    throw new AppError(403, 'You cannot approve or reject your own Face ID re-enrolment. Another HR person or an admin has to decide it.');
+  }
+}
+
+/**
  * POST /hr/attendance/face/reenroll/requests/:id/approve
  *
  * Retires the old enrolment and activates the approved one in a single
@@ -248,6 +259,7 @@ export async function approveReenrollment(req: AuthRequest, res: Response, next:
       });
       if (!found) throw new AppError(404, 'Re-enrolment request not found');
       assertPending(found);
+      assertNotOwnRequest(found.userId, req);
 
       // The employee must still belong to this organization.
       const employee = await tx.user.findFirst({
@@ -317,6 +329,7 @@ export async function rejectReenrollment(req: AuthRequest, res: Response, next: 
       });
       if (!found) throw new AppError(404, 'Re-enrolment request not found');
       assertPending(found);
+      assertNotOwnRequest(found.userId, req);
 
       await tx.faceReenrollmentRequest.update({
         where: { id: found.id },

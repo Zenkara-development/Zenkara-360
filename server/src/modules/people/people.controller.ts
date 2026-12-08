@@ -1,13 +1,14 @@
 import { Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { emailField } from '../../utils/zodHelpers';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from '../../utils/password';
 import crypto from 'crypto';
 import { prisma } from '../../utils/prisma';
 import { AuthRequest } from '../../middleware/authenticate';
 import { AppError } from '../../middleware/errorHandler';
 import { parsePagination, paginate } from '../../utils/pagination';
 import { logAction } from '../../utils/auditLog';
+import { assertEmployeeRefsInOrg } from '../../utils/employeeLifecycle';
 import { assertSeatAvailable } from '../../utils/licensing';
 import { sendMail } from '../../utils/mailer';
 import {
@@ -18,6 +19,8 @@ import {
   invalidatePermCtx,
 } from '../../utils/permissions';
 import { ensureEmployeeForUser, syncUserToEmployee } from '../../utils/employeeProvisioning';
+import { assertDesignationChange } from '../../utils/designationLadder';
+import { toUserRoleEnum, assertCanGrantRole, assertCanChangeAccess } from '../../utils/roleRank';
 
 /**
  * One "People" surface over two tables.
@@ -142,10 +145,12 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction) 
     assertCan(ctx, 'hr.employee.read');
 
     const orgId = req.user!.orgId;
-    const { search, departmentId, employmentStatus, login } = req.query as Record<string, string>;
+    const { search, departmentId, locationId, employmentStatus, login } = req.query as Record<string, string>;
 
     const where: any = { orgId, ...scopedWhere(ctx, 'employee', 'hr.employee.read') };
     if (departmentId) where.departmentId = departmentId;
+    // Work location (branch / office site). "none" = people with no location set.
+    if (locationId) where.locationId = locationId === 'none' ? null : locationId;
     if (employmentStatus) where.employmentStatus = employmentStatus;
     // `login=yes|no` is the filter that makes the two-table reality visible
     // exactly where it is useful, and invisible everywhere else.
@@ -175,7 +180,9 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction) 
     // Orphan logins only belong in the "all" and "can sign in" views — a user
     // with no employee record is by definition not a person without a login.
     let orphans: Person[] = [];
-    if (login !== 'no') {
+    // A login with no employee record has no department or location, so it
+    // can't match either filter.
+    if (login !== 'no' && !departmentId && !locationId) {
       const rows = await prisma.user.findMany({
         where: {
           orgId,
@@ -249,6 +256,8 @@ const CreateSchema = z.object({
   phone: z.string().optional().nullable(),
   joiningDate: z.string(),
   employmentType: z.enum(['FULL_TIME', 'PART_TIME', 'CONTRACT', 'INTERN', 'CONSULTANT', 'TEMPORARY']).optional(),
+  /** When set, they start on probation until this date. */
+  probationEndDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
 
   /**
    * How this person gets access.
@@ -277,6 +286,10 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
     const orgId = req.user!.orgId;
     const data = CreateSchema.parse(req.body);
     const displayName = [data.firstName, data.lastName].filter(Boolean).join(' ');
+    // Ladder rules before anything is written (the login is created first below).
+    await assertDesignationChange(req, { designation: data.designation, managerId: data.managerId });
+    await assertEmployeeRefsInOrg(req.user!.orgId, data);
+    if (data.probationEndDate && data.probationEndDate < data.joiningDate) throw new AppError(400, 'Probation must end after the joining date');
 
     if (data.loginMode !== 'none' && !data.email) {
       throw new AppError(400, 'An email address is required to give someone a login');
@@ -296,10 +309,12 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
       const role = data.roleId
         ? await prisma.role.findFirst({
             where: { id: data.roleId, OR: [{ orgId }, { orgId: null }] },
-            select: { id: true, legacyRole: true },
+            select: { id: true, legacyRole: true, rank: true },
           })
         : null;
-      const legacyRole = (role?.legacyRole ?? 'EMPLOYEE') as any;
+      if (data.roleId && !role) throw new AppError(404, 'That role was not found in this organization');
+      await assertCanGrantRole(req.user!.id, role?.rank ?? 90);
+      const legacyRole = toUserRoleEnum(role?.legacyRole);
       await assertSeatAvailable(orgId, legacyRole);
 
       if (data.loginMode === 'password') {
@@ -308,7 +323,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
             orgId,
             name: displayName,
             email: data.email!,
-            passwordHash: await bcrypt.hash(data.password!, 12),
+            passwordHash: await hashPassword(data.password!),
             role: legacyRole,
             roleId: role?.id ?? null,
             phone: data.phone ?? null,
@@ -373,7 +388,8 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
         managerId: data.managerId ?? null,
         joiningDate: new Date(data.joiningDate),
         employmentType: data.employmentType ?? 'FULL_TIME',
-        employmentStatus: 'ACTIVE',
+        employmentStatus: data.probationEndDate ? 'PROBATION' : 'ACTIVE',
+        probationEndDate: data.probationEndDate ? new Date(data.probationEndDate) : null,
       },
       include: employeeInclude,
     });
@@ -423,10 +439,12 @@ export async function grantLogin(req: AuthRequest, res: Response, next: NextFunc
     const role = data.roleId
       ? await prisma.role.findFirst({
           where: { id: data.roleId, OR: [{ orgId }, { orgId: null }] },
-          select: { id: true, legacyRole: true },
+          select: { id: true, legacyRole: true, rank: true },
         })
-      : null;
-    const legacyRole = (role?.legacyRole ?? 'EMPLOYEE') as any;
+    : null;
+    if (data.roleId && !role) throw new AppError(404, 'That role was not found in this organization');
+    await assertCanGrantRole(req.user!.id, role?.rank ?? 90);
+    const legacyRole = toUserRoleEnum(role?.legacyRole);
     await assertSeatAvailable(orgId, legacyRole);
 
     if (data.mode === 'password') {
@@ -436,7 +454,7 @@ export async function grantLogin(req: AuthRequest, res: Response, next: NextFunc
           orgId,
           name: employee.displayName,
           email: data.email,
-          passwordHash: await bcrypt.hash(data.password, 12),
+          passwordHash: await hashPassword(data.password),
           role: legacyRole,
           roleId: role?.id ?? null,
           phone: employee.phone,
@@ -489,6 +507,7 @@ export async function revokeLogin(req: AuthRequest, res: Response, next: NextFun
     });
     if (!employee?.userId) throw new AppError(400, 'This person does not have a login');
     if (employee.userId === req.user!.id) throw new AppError(400, 'You cannot revoke your own access');
+    await assertCanChangeAccess(req.user!.id, employee.userId);
 
     await prisma.user.update({ where: { id: employee.userId }, data: { isActive: false } });
     invalidatePermCtx(employee.userId);
@@ -519,16 +538,20 @@ export async function assignRole(req: AuthRequest, res: Response, next: NextFunc
 
     const role = await prisma.role.findFirst({
       where: { id: roleId, OR: [{ orgId }, { orgId: null }] },
-      select: { id: true, legacyRole: true, isActive: true },
+      select: { id: true, legacyRole: true, isActive: true, rank: true },
     });
     if (!role) throw new AppError(404, 'Role not found');
     if (!role.isActive) throw new AppError(400, 'That role is deactivated');
+    // Can't touch someone more senior, and can't hand out a role above your own.
+    await assertCanChangeAccess(req.user!.id, employee.userId);
+    await assertCanGrantRole(req.user!.id, role.rank);
 
     await prisma.user.update({
       where: { id: employee.userId },
-      data: { roleId: role.id, role: (role.legacyRole ?? 'EMPLOYEE') as any },
+      data: { roleId: role.id, role: toUserRoleEnum(role.legacyRole) },
     });
     invalidatePermCtx(employee.userId);
+    logAction(req.user!.id, 'UPDATE', 'EMPLOYEE', req.params.id, { action: 'ASSIGN_ROLE', roleId: role.id });
 
     res.json({ message: 'Role updated' });
   } catch (err) {

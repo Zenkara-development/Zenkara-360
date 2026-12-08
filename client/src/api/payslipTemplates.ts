@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from './client';
 
-export type LayoutKey = 'STANDARD' | 'MODERN' | 'MINIMAL' | 'DETAILED' | 'COMPACT' | 'CORPORATE' | 'BRANCH' | 'STATEMENT' | 'CUSTOM_HTML';
+export type LayoutKey = 'STANDARD' | 'MODERN' | 'MINIMAL' | 'DETAILED' | 'COMPACT' | 'CORPORATE' | 'BRANCH' | 'STATEMENT' | 'GRID' | 'CLASSIC' | 'CUSTOM_HTML';
 export interface LayoutInfo { key: LayoutKey; name: string; description: string; defaults: Record<string, boolean> }
 export interface FieldInfo { key: string; label: string; group: 'Employee' | 'Blocks'; default: boolean }
 export interface Applicability { departmentIds?: string[]; locationIds?: string[]; employmentTypes?: string[]; userIds?: string[] }
@@ -15,7 +15,21 @@ export interface PayslipTemplate {
   /** True for a template the administrator wrote their own HTML for. */
   isCustom?: boolean;
 }
-export type TemplateInput = Omit<PayslipTemplate, 'id' | 'payslipCount' | 'createdAt' | 'updatedAt'>;
+export type TemplateInput = Omit<PayslipTemplate, 'id' | 'payslipCount' | 'createdAt' | 'updatedAt'> & { extras?: TemplateExtras | null };
+
+/** The organisation's own payslip fields and sections. */
+export type ExtraSource = 'TEXT' | 'EMPLOYEE' | 'PER_EMPLOYEE';
+export type ExtraPosition = 'AFTER_DETAILS' | 'AFTER_TABLES' | 'BEFORE_SIGNATURE';
+export interface ExtraItem { id: string; label: string; source: ExtraSource; value?: string | null; attr?: string | null; values?: Record<string, string> | null }
+export interface ExtraSection { id: string; title: string; position: ExtraPosition; text?: string | null; items: ExtraItem[] }
+export interface TemplateExtras { fields: ExtraItem[]; sections: ExtraSection[] }
+export interface ExtrasMeta {
+  attributes: { key: string; label: string; group: 'Employee' | 'Payslip' }[];
+  positions: { key: ExtraPosition; label: string }[];
+  limits: { fields: number; sections: number; itemsPerSection: number; label: number; value: number; text: number; title: number };
+}
+/** Where a template keeps them, inside its showFields. */
+export const EXTRAS_KEY = '_extras';
 
 /** A custom template's own markup and stylesheet. */
 export interface CustomPayload {
@@ -40,7 +54,7 @@ export interface CustomMeta {
   maxCssChars: number;
 }
 
-export const usePayslipTemplates = () => useQuery<{ templates: PayslipTemplate[]; layouts: LayoutInfo[]; fields: FieldInfo[]; custom: CustomMeta }>({
+export const usePayslipTemplates = () => useQuery<{ templates: PayslipTemplate[]; layouts: LayoutInfo[]; fields: FieldInfo[]; custom: CustomMeta; extras: ExtrasMeta }>({
   queryKey: ['payslip-templates'], queryFn: () => api.get('/hr/payroll/templates').then(r => r.data),
 });
 

@@ -141,7 +141,7 @@ export async function createModule(req: AuthRequest, res: Response, next: NextFu
     // (e.g. a mid-request failure) would be a confusing, hard-to-notice
     // partial state, so this is one transaction rather than a create()
     // followed by a loop of separate field creates.
-    const module_ = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const module_ = await prisma.$transaction(async (tx) => {
       const created = await tx.customModule.create({
         data: {
           orgId, name: data.name, slug, description: data.description, createdBy: req.user!.id,

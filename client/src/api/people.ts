@@ -89,9 +89,28 @@ export interface Employee {
   // Masked to '••••••1234' or removed entirely depending on the caller's
   // field permissions — never assume these are readable.
   bankAccountNumber?: string | null;
+  bankAccountName?: string | null;
   bankName?: string | null;
+  bankIfsc?: string | null;
+  /** PAN */
   taxId?: string | null;
+  /** Aadhaar */
   nationalId?: string | null;
+  /** UAN (PF) */
+  socialSecurityId?: string | null;
+  alternatePhone?: string | null;
+  gender?: string | null;
+  maritalStatus?: string | null;
+  bloodGroup?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  state?: string | null;
+  country?: string | null;
+  postalCode?: string | null;
+  dottedLineManagerId?: string | null;
+  resignationDate?: string | null;
+  isRehireEligible?: boolean | null;
   department?: { id: string; name: string } | null;
   location?: { id: string; name: string } | null;
   manager?: { id: string; displayName: string; employeeCode: string } | null;
@@ -174,6 +193,9 @@ function invalidatePeople(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ['employee'] });
   qc.invalidateQueries({ queryKey: ['org-chart'] });
   qc.invalidateQueries({ queryKey: ['employee-stats'] });
+  qc.invalidateQueries({ queryKey: ['employee-history'] });
+  qc.invalidateQueries({ queryKey: ['people'] });
+  qc.invalidateQueries({ queryKey: ['people-stats'] });
 }
 
 export const useCreateEmployee = () => {
@@ -197,11 +219,43 @@ export const useUpdateEmployee = () => {
 export const useRecordExit = () => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...body }: { id: string; lastWorkingDate: string; exitType: string; exitReason?: string; resignationDate?: string }) =>
+    mutationFn: ({ id, ...body }: { id: string; lastWorkingDate: string; exitType: string; exitReason?: string; resignationDate?: string | null; isRehireEligible?: boolean; reassignReportsTo?: string | null }) =>
       api.post(`/hr/employees/${id}/exit`, body).then(r => r.data as Employee),
     onSuccess: () => invalidatePeople(qc),
   });
 };
+
+export const useConfirmEmployee = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, confirmationDate }: { id: string; confirmationDate?: string }) =>
+      api.post(`/hr/employees/${id}/confirm`, { confirmationDate }).then(r => r.data as Employee),
+    onSuccess: () => invalidatePeople(qc),
+  });
+};
+
+export const useWithdrawExit = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post(`/hr/employees/${id}/withdraw-exit`).then(r => r.data as Employee),
+    onSuccess: () => invalidatePeople(qc),
+  });
+};
+
+export interface EmployeeHistoryEvent {
+  at: string;
+  by: string | null;
+  kind: 'CREATED' | 'JOB_CHANGE' | 'CONFIRMED' | 'EXIT' | 'EXIT_WITHDRAWN' | 'EXIT_COMPLETED' | 'ASSIGN_ROLE' | 'REVOKE_LOGIN';
+  changes: Array<{ field: string; label: string; from: unknown; to: unknown }>;
+  detail?: { exitType?: string; lastWorkingDate?: string; confirmationDate?: string; reportsMovedTo?: string; reportCount?: number };
+}
+
+export const useEmployeeHistory = (id?: string, enabled = true) =>
+  useQuery<{ data: EmployeeHistoryEvent[] }>({
+    queryKey: ['employee-history', id],
+    queryFn: () => api.get(`/hr/employees/${id}/history`).then(r => r.data),
+    enabled: !!id && enabled,
+  });
 
 export const useDeleteEmployee = () => {
   const qc = useQueryClient();
@@ -342,6 +396,59 @@ export const useDeleteLocation = () => {
   });
 };
 
+// ─── Designation ladder ─────────────────────────────────────────────────────
+// CEO → CTO → HR Manager → … → Team Member. level 1 = most senior. The server
+// enforces: designation must be on the ladder, people report to someone more
+// senior, and you can only assign / edit rungs below your own.
+
+export interface Designation {
+  id: string;
+  name: string;
+  level: number;
+  description: string | null;
+  employees: number;
+  canEdit: boolean;
+}
+
+export const useDesignations = () =>
+  useQuery<{ data: Designation[]; available: boolean; myLevel?: number | null; message?: string }>({
+    queryKey: ['designations'],
+    queryFn: () => api.get('/hr/org/designations').then(r => r.data),
+    staleTime: 60_000,
+  });
+
+const invalidateLadder = (qc: ReturnType<typeof useQueryClient>) => {
+  qc.invalidateQueries({ queryKey: ['designations'] });
+  qc.invalidateQueries({ queryKey: ['employees'] });
+  qc.invalidateQueries({ queryKey: ['people'] });
+};
+
+export const useCreateDesignation = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name: string; level: number; description?: string | null }) =>
+      api.post('/hr/org/designations', body).then(r => r.data),
+    onSuccess: () => invalidateLadder(qc),
+  });
+};
+
+export const useUpdateDesignation = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...body }: { id: string; name?: string; level?: number; description?: string | null }) =>
+      api.patch(`/hr/org/designations/${id}`, body).then(r => r.data),
+    onSuccess: () => invalidateLadder(qc),
+  });
+};
+
+export const useDeleteDesignation = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete(`/hr/org/designations/${id}`).then(r => r.data),
+    onSuccess: () => invalidateLadder(qc),
+  });
+};
+
 // ─── Unified People surface ───────────────────────────────────────────────────
 //
 // One list over the User and Employee tables. They stay separate in the
@@ -409,6 +516,8 @@ export interface CreatePersonInput {
   departmentId?: string | null;
   locationId?: string | null;
   managerId?: string | null;
+  /** When set, they start on probation until this date. */
+  probationEndDate?: string | null;
   phone?: string;
   joiningDate: string;
   employmentType?: string;

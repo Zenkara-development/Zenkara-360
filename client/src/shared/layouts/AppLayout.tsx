@@ -9,9 +9,9 @@ import {
   Mail, GitBranch, Key, Shield, Settings2, Upload, MessageSquare, Palette,
   FileText, Menu, Sparkles, Wand2, Brain, LayoutTemplate, HardDrive, Layers,
   Clock, CalendarCheck, Building2, Receipt, RefreshCw, Wallet, KeyRound,
-  Package, Boxes, Wrench, Tag, Briefcase, ClipboardList,
+  Package, Boxes, Wrench, Tag, Briefcase, ClipboardList, CalendarDays,
   CheckSquare, CheckCircle2, Network, UserSquare2, ChevronRight, SlidersHorizontal, Rocket,
-  PanelTop, ChevronDown, UserRound,
+  PanelTop,
 } from "lucide-react";
 import { useCustomModules } from "../../api/customModules";
 import { useWorkspace } from "../../api/workspace";
@@ -23,8 +23,10 @@ import { ChatCopilot } from "../components/ChatCopilot";
 import { ThemePicker } from "../components/ThemePicker";
 import { useLabels, type LabelEntityKey } from "../../hooks/useLabels";
 import { can } from "../permissions";
+import { useMyPermissions } from "../../api/work";
 import { useLicense } from "../../api/billing";
 import { useAttendanceHeartbeat } from "../../hooks/useAttendanceHeartbeat";
+import { useOrgProducts } from "../products";
 import { AlertTriangle } from "lucide-react";
 
 // Which nav routes / page-title routes correspond to a relabelable entity —
@@ -45,6 +47,9 @@ type NavItem = {
   label: string;
   icon: React.ElementType;
   roles?: string[];
+  /** Also allowed for anyone whose role holds this permission org-wide
+      (roles that have no enum value, e.g. HR Manager). */
+  perm?: string;
   /** Tailwind text-* class tinting the item's icon when inactive. Mid-tone
       (≈500) hues are used so they read on both the light and dark rails. */
   tint?: string;
@@ -66,6 +71,8 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: "/dashboard",    label: "Dashboard",  icon: LayoutDashboard, tint: "text-indigo-500" },
       { to: "/my-work",      label: "My Work",     icon: CheckSquare,    tint: "text-emerald-500" },
+      { to: "/work-reports", label: "Work Reports", icon: ClipboardList, tint: "text-sky-500" },
+      { to: "/calendar",     label: "Calendar",    icon: CalendarDays,  tint: "text-rose-500" },
       { to: "/approvals",    label: "Approvals",   icon: CheckCircle2,   tint: "text-teal-500" },
       // /inbox/conversations is ALL_STAFF on the server; without this an
       // EMPLOYEE saw the link and the entire page failed to load.
@@ -97,11 +104,11 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: "/people",        label: "People",      icon: UserSquare2, tint: "text-violet-500" },
       { to: "/hr/directory",  label: "Org Chart",   icon: Network,     tint: "text-cyan-500" },
-      { to: "/hr/org",        label: "Org Structure", icon: Network,   tint: "text-teal-500", roles: ['SUPER_ADMIN', 'IT_MANAGER', 'CRM_MANAGER'] },
+      { to: "/hr/org",        label: "Org Structure", icon: Network,   tint: "text-teal-500", roles: ['SUPER_ADMIN'], perm: 'hr.department.update' },
       { to: "/hr/attendance", label: "Attendance",  icon: Clock,        tint: "text-amber-500" },
       { to: "/hr/leave",      label: "Leave",       icon: CalendarCheck, tint: "text-green-500" },
       { to: "/hr/payroll",    label: "Payroll",     icon: Wallet,        tint: "text-emerald-500" },
-      { to: "/hr/settings",   label: "HR Settings", icon: Building2,     tint: "text-slate-400", roles: ['SUPER_ADMIN', 'IT_MANAGER', 'CRM_MANAGER'] },
+      { to: "/hr/settings",   label: "HR Settings", icon: Building2,     tint: "text-slate-400", roles: ['SUPER_ADMIN'], perm: 'hr.attendance.update' },
     ],
   },
   {
@@ -172,12 +179,6 @@ const CUSTOM_MODULE_ICONS: Record<string, React.ElementType> = {
 // Route -> page title map (for topbar)
 const PAGE_TITLES: Record<string, string> = {
   "/dashboard":         "Dashboard",
-  "/my-work":           "My Work",
-  "/approvals":         "Approvals",
-  "/people":            "People",
-  "/hr/employees":      "People",
-  "/hr/directory":      "Employees",
-  "/hr/org":            "Org Structure",
   "/inbox":             "Inbox",
   "/chat":              "Team Chat",
   "/workflows":         "Automation",
@@ -247,9 +248,9 @@ function SideNavItem({ to, label, icon: Icon, tint, onClick }: {
       to={to}
       onClick={onClick}
       className={({ isActive }) =>
-        `nav-item group relative flex items-center gap-2.5 h-8 px-2.5 rounded-md text-[13px] transition-colors duration-100 ${
+        `group relative flex items-center gap-2.5 h-8 px-2.5 rounded-md text-[13px] transition-colors duration-100 ${
           isActive
-            ? "nav-item-active bg-sidebar-active text-sidebar-active-fg font-semibold"
+            ? "bg-sidebar-active text-sidebar-active-fg font-semibold"
             : "font-medium text-sidebar-fg/90 hover:text-sidebar-fg hover:bg-sidebar-hover"
         }`
       }
@@ -258,7 +259,7 @@ function SideNavItem({ to, label, icon: Icon, tint, onClick }: {
         <>
           {/* Accent bar marking the active route */}
           {isActive && (
-            <span className="nav-active-bar absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-full bg-accent" aria-hidden="true" />
+            <span className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-full bg-accent" aria-hidden="true" />
           )}
           <Icon
             size={15}
@@ -282,8 +283,10 @@ function SidebarContent({ user, onLogout, onNavClick }: {
   user: any; onLogout: () => void; onNavClick?: () => void;
 }) {
   const userRole: string | undefined = user?.role;
+  const { data: myPerms } = useMyPermissions();
   const { entityLabel } = useLabels();
   const workspace = useWorkspace();
+  const orgProducts = useOrgProducts(!!user);
   const location = useLocation();
   const [collapsed, setCollapsed] = useState<string[]>(readCollapsed);
 
@@ -331,10 +334,15 @@ function SidebarContent({ user, onLogout, onNavClick }: {
       {/* Workspace header */}
       <div className="px-4 h-topbar flex items-center border-b border-sidebar-line shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <img src={asset("logo.svg")} alt="" className="w-8 h-8 shrink-0" />
-          <p className="text-sidebar-fg font-extrabold text-[17px] leading-tight truncate tracking-tight">
-            {workspace.appName}
-          </p>
+          <img src={asset("logo.svg")} alt="" className="w-7 h-7 shrink-0" />
+          <div className="min-w-0">
+            <p className="text-sidebar-fg font-semibold text-[13px] leading-tight truncate tracking-tight">
+              {workspace.appName}
+            </p>
+            {user?.org?.name && (
+              <p className="text-sidebar-heading text-[11px] truncate leading-tight mt-px">{user.org.name}</p>
+            )}
+          </div>
         </div>
       </div>
 
@@ -349,7 +357,9 @@ function SidebarContent({ user, onLogout, onNavClick }: {
 
           // Filter items by role, then by the workspace skin's hidden routes
           const visibleItems = section.items.filter(
-            item => (!item.roles || !userRole || item.roles.includes(userRole)) && !workspace.isRouteHidden(item.to)
+            item => (!item.roles || !userRole || item.roles.includes(userRole) || (!!item.perm && myPerms?.permissions?.[item.perm] === 'ALL')) && !workspace.isRouteHidden(item.to)
+              // Product switched off for this org by the platform admin.
+              && orgProducts.routeEnabled(item.to)
           );
           if (visibleItems.length === 0) return null;
 
@@ -392,8 +402,24 @@ function SidebarContent({ user, onLogout, onNavClick }: {
         })}
       </nav>
 
-      {/* Footer — the profile chip lives in the top bar */}
+      {/* User footer */}
       <div className="border-t border-sidebar-line p-2.5 shrink-0">
+        <Link
+          to="/profile"
+          className="flex items-center gap-2.5 px-2 py-1.5 mb-1 rounded-md hover:bg-sidebar-hover transition-colors group"
+          title="My Profile"
+        >
+          <div className="w-7 h-7 rounded-full bg-accent text-accent-fg flex items-center justify-center text-[11px] font-bold shrink-0 group-hover:ring-2 group-hover:ring-accent-ring/50 transition-all">
+            {user?.name?.[0]?.toUpperCase() ?? "?"}
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-sidebar-fg text-xs font-medium truncate">{user?.name}</p>
+            <p className="text-sidebar-heading text-[10.5px] truncate group-hover:text-sidebar-muted">
+              {/* roleKey is the real role (e.g. HR_MANAGER); the stored enum shows such roles as EMPLOYEE */}
+              {(myPerms?.roleKey ?? user?.role)?.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c: string) => c.toUpperCase()).replace(/\bHr\b/, "HR") ?? "Edit profile"}
+            </p>
+          </div>
+        </Link>
         <div className="flex items-center gap-1">
           <button
             onClick={onLogout}
@@ -408,18 +434,13 @@ function SidebarContent({ user, onLogout, onNavClick }: {
   );
 }
 
-/** "SUPER_ADMIN" -> "Super Admin". */
-function roleLabel(role?: string | null): string {
-  if (!role) return "My profile";
-  return role.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
-}
-
 // Main Layout
 
 export function AppLayout() {
   const { user, logout } = useAuth();
   // Geofence auto check-out: location heartbeats while a session is open (no-op unless the org enabled it)
-  useAttendanceHeartbeat(!!user);
+  const orgProducts = useOrgProducts(!!user);
+  useAttendanceHeartbeat(!!user && !orgProducts.isLoading && orgProducts.featureOn('HR_ATTENDANCE'));
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -492,7 +513,7 @@ export function AppLayout() {
   }, [location.pathname, workspace.config]);
 
   return (
-    <div className="app-shell flex h-screen bg-canvas overflow-hidden">
+    <div className="flex h-screen bg-canvas overflow-hidden">
 
       {/* Skip link for keyboard users */}
       <a
@@ -513,7 +534,7 @@ export function AppLayout() {
       {/* Sidebar */}
       <aside
         className={`
-          app-sidebar fixed inset-y-0 left-0 z-50 w-sidebar flex flex-col bg-sidebar border-r border-sidebar-line shadow-ui-lg
+          fixed inset-y-0 left-0 z-50 w-sidebar flex flex-col bg-sidebar border-r border-sidebar-line shadow-ui-lg
           transition-transform duration-200 ease-out
           lg:relative lg:translate-x-0 lg:shadow-none lg:z-auto lg:pointer-events-auto
           ${sidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"}
@@ -526,7 +547,7 @@ export function AppLayout() {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
 
         {/* Top bar */}
-        <header className="app-topbar flex-shrink-0 flex items-center gap-3 px-4 lg:px-6 h-topbar bg-surface/85 backdrop-blur-md border-b border-line-subtle z-30">
+        <header className="flex-shrink-0 flex items-center gap-3 px-4 h-topbar bg-surface/85 backdrop-blur-md border-b border-line-subtle z-30">
           {/* Hamburger — mobile only */}
           <button
             className="lg:hidden p-1.5 -ml-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface-hover transition-colors"
@@ -550,15 +571,15 @@ export function AppLayout() {
           <div className="flex-1" />
 
           {/* Search — desktop */}
-          <div className="search-pill hidden md:block w-72 xl:w-96">
-            <AISmartSearch className="w-full" placeholder="Search anything…" />
+          <div className="hidden md:block w-72">
+            <AISmartSearch className="w-full" />
           </div>
 
           {/* AI Command Bar button */}
           <button
             data-testid="ai-command-btn"
             onClick={() => setAiBarOpen(true)}
-            className="flex items-center gap-1.5 h-9 px-3.5 bg-accent hover:bg-accent-hover active:bg-accent-active text-accent-fg text-xs font-semibold rounded-btn shadow-ui-sm transition-colors"
+            className="flex items-center gap-1.5 h-8 px-3 bg-accent hover:bg-accent-hover active:bg-accent-active text-accent-fg text-xs font-semibold rounded-btn shadow-ui-sm transition-colors"
             title="AI Command (Ctrl+K)"
           >
             <Sparkles size={13} />
@@ -568,27 +589,19 @@ export function AppLayout() {
 
           <NotificationBell />
 
-          {/* Profile chip — role and organisation, never the person's name */}
+          {/* Avatar — mobile (desktop uses the sidebar footer) */}
           <Link
             to="/profile"
-            className="flex items-center gap-2.5 h-10 pl-1 pr-1 sm:pr-3 rounded-full bg-surface border border-line shadow-ui-sm hover:shadow-ui-md transition-shadow shrink-0"
+            className="lg:hidden w-8 h-8 rounded-full bg-accent text-accent-fg flex items-center justify-center text-xs font-bold shrink-0"
             aria-label="My profile"
-            title="My profile"
           >
-            <span className="w-8 h-8 rounded-full bg-accent-soft text-accent flex items-center justify-center shrink-0">
-              <UserRound size={17} />
-            </span>
-            <span className="hidden sm:block min-w-0 max-w-[160px] text-left leading-tight">
-              <span className="block text-[13px] font-bold text-fg truncate">{roleLabel(user?.role)}</span>
-              {user?.org?.name && <span className="block text-[11px] text-fg-muted truncate">{user.org.name}</span>}
-            </span>
-            <ChevronDown size={14} className="hidden sm:block text-fg-subtle shrink-0" />
+            {user?.name?.[0]?.toUpperCase() ?? "?"}
           </Link>
         </header>
 
         {/* Mobile search bar */}
-        <div className="search-pill md:hidden px-4 py-2 bg-surface border-b border-line-subtle">
-          <AISmartSearch className="w-full" placeholder="Search anything…" />
+        <div className="md:hidden px-4 py-2 bg-surface border-b border-line-subtle">
+          <AISmartSearch className="w-full" />
         </div>
 
         <LicenceBanner role={user?.role} />

@@ -3,7 +3,9 @@ import { Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { AppLayout } from './shared/layouts/AppLayout';
 import { isRouteAllowed } from './shared/routeAccess';
-import { AccessDenied } from './shared/components/AccessDenied';
+import { useMyPermissions } from './api/work';
+import { AccessDenied, ProductDisabled } from './shared/components/AccessDenied';
+import { useOrgProducts, productForRoute, featureForRoute } from './shared/products';
 import { ServerWakingOverlay } from './shared/components/ServerWakingOverlay';
 
 // Eagerly loaded — shown before auth or as portal (must be small/fast)
@@ -86,6 +88,8 @@ const AttendancePage     = lazy(() => import('./modules/hr/AttendancePage'));
 // exports, matching the newer pages above rather than the named-export style
 // of the original set.
 const MyWorkPage         = lazy(() => import('./modules/tasks/MyWorkPage'));
+const WorkReportsPage    = lazy(() => import('./modules/hr/WorkReportsPage'));
+const OrgCalendarPage    = lazy(() => import('./modules/hr/OrgCalendarPage'));
 const EmployeesPage      = lazy(() => import('./modules/hr/EmployeesPage'));
 // One People screen over Users + Employees. The two old routes still resolve
 // (bookmarks, the e2e suite, links in old emails) — they just land here now.
@@ -123,7 +127,21 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 function RoleGate() {
   const { user } = useAuth();
   const location = useLocation();
-  if (!isRouteAllowed(location.pathname, user?.role)) return <AccessDenied />;
+  const { data: myPerms, isLoading } = useMyPermissions();
+  const orgProducts = useOrgProducts(!!user);
+  if (productForRoute(location.pathname) || featureForRoute(location.pathname)) {
+    // Wait for the org's product/feature list before rendering such a page,
+    // so a switched-off one never fires its (refused) requests.
+    if (orgProducts.isLoading) return null;
+    const blocked = orgProducts.blockedBy(location.pathname);
+    if (blocked) return <ProductDisabled product={blocked} />;
+  }
+  if (!isRouteAllowed(location.pathname, user?.role, myPerms?.permissions)) {
+    // A page opened by permission (e.g. HR Manager on /hr/org) — wait for
+    // the permissions to load before deciding, instead of flashing "denied".
+    if (isLoading) return null;
+    return <AccessDenied />;
+  }
   return <Outlet />;
 }
 
@@ -225,6 +243,8 @@ export default function App() {
             <Route path="quotes" element={<QuotesPage />} />
             <Route path="invoices" element={<InvoicesPage />} />
             <Route path="my-work" element={<MyWorkPage />} />
+            <Route path="work-reports" element={<WorkReportsPage />} />
+            <Route path="calendar" element={<OrgCalendarPage />} />
             <Route path="approvals" element={<ApprovalsPage />} />
             <Route path="people" element={<PeoplePage />} />
             <Route path="hr/employees" element={<PeoplePage />} />

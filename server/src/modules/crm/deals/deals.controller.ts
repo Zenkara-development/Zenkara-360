@@ -1,7 +1,9 @@
 import { Response, NextFunction } from 'express';
+import { assertRefsInOrg } from '../../../utils/entityAccess';
 import { runAiRules } from '../../../utils/ai-rules';
 import { z } from 'zod';
 import { prisma } from '../../../utils/prisma';
+import { recordScope } from '../../../utils/recordScope';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { AppError } from '../../../middleware/errorHandler';
 import { sendMail, emailTemplates } from '../../../utils/mailer';
@@ -56,7 +58,7 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction) 
     const orgId = req.user!.orgId;
     const { status, stage, assignedTo, tagId, departmentId } = req.query as Record<string, string>;
     const pag = parsePagination(req);
-    const where: any = { orgId };
+    const where: any = { orgId, AND: [await recordScope(req.user!, 'deal')] };
     if (status) where.status = status;
     if (stage) where.stage = stage;
     if (assignedTo) where.assignedTo = assignedTo;
@@ -79,7 +81,7 @@ export async function pipeline(req: AuthRequest, res: Response, next: NextFuncti
     const orgId = req.user!.orgId;
     const p = await ensureDefaultPipeline(orgId);
     const stages = normalizeStages(p.stages);
-    const deals = await prisma.deal.findMany({ where: { orgId, status: 'OPEN' }, include, orderBy: { createdAt: 'desc' } });
+    const deals = await prisma.deal.findMany({ where: { orgId, status: 'OPEN', AND: [await recordScope(req.user!, 'deal')] }, include, orderBy: { createdAt: 'desc' } });
     const grouped = stages.map(s => ({ stage: s.label, color: s.color, probability: s.probability, deals: deals.filter(d => d.stage === s.label) }));
     res.json({ pipeline: { ...p, stages }, columns: grouped });
   } catch (err) { next(err); }
@@ -89,6 +91,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
   try {
     const orgId = req.user!.orgId;
     const data = Schema.parse(req.body);
+    await assertRefsInOrg(req.user!.orgId, data as Record<string, unknown>, ['contactId','accountId','assignedTo']);
     const p = await ensureDefaultPipeline(orgId);
     const stages = normalizeStages(p.stages);
     const deal = await prisma.deal.create({
@@ -116,7 +119,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
 export async function getOne(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const deal = await prisma.deal.findFirst({
-      where: { id: req.params.id, orgId: req.user!.orgId },
+      where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'deal')] },
       include: { ...include, history: { orderBy: { changedAt: 'desc' } }, activities: { orderBy: { createdAt: 'desc' }, include: { createdByUser: { select: { id: true, name: true } } } } }
     });
     if (!deal) throw new AppError(404, 'Deal not found');
@@ -127,7 +130,8 @@ export async function getOne(req: AuthRequest, res: Response, next: NextFunction
 export async function update(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const data = Schema.partial().parse(req.body);
-    const existing = await prisma.deal.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    await assertRefsInOrg(req.user!.orgId, data as Record<string, unknown>, ['contactId','accountId','assignedTo']);
+    const existing = await prisma.deal.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'deal', 'update')] } });
     if (!existing) throw new AppError(404, 'Deal not found');
     if (data.departmentId !== undefined) {
       (data as any).departmentId = await assertDepartmentInOrg(data.departmentId, req.user!.orgId);
@@ -163,7 +167,7 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
 export async function moveStage(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const { stage } = z.object({ stage: z.string() }).parse(req.body);
-    const existing = await prisma.deal.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const existing = await prisma.deal.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'deal', 'update')] } });
     if (!existing) throw new AppError(404, 'Deal not found');
     if (existing.pipelineId) {
       const p = await prisma.pipeline.findUnique({ where: { id: existing.pipelineId } });
@@ -187,14 +191,15 @@ export async function reports(req: AuthRequest, res: Response, next: NextFunctio
     const orgId = req.user!.orgId;
     const p = await ensureDefaultPipeline(orgId);
     const stages = normalizeStages(p.stages).map(s => s.label);
-    const deals = await prisma.deal.findMany({ where: { orgId, status: 'OPEN' } });
+    const scope = await recordScope(req.user!, 'deal');
+    const deals = await prisma.deal.findMany({ where: { orgId, status: 'OPEN', AND: [scope] } });
     const funnel = stages.map(stage => {
       const stageDeals = deals.filter(d => d.stage === stage);
       const value = stageDeals.reduce((sum, d) => sum + Number(d.value), 0);
       return { stage, count: stageDeals.length, value };
     });
-    const won = await prisma.deal.count({ where: { orgId, status: 'WON' } });
-    const lost = await prisma.deal.count({ where: { orgId, status: 'LOST' } });
+    const won = await prisma.deal.count({ where: { orgId, status: 'WON', AND: [scope] } });
+    const lost = await prisma.deal.count({ where: { orgId, status: 'LOST', AND: [scope] } });
     const forecast = deals.reduce((sum, d) => sum + (Number(d.value) * d.probability / 100), 0);
     res.json({ funnel, won, lost, forecast: Math.round(forecast) });
   } catch (err) { next(err); }
@@ -202,7 +207,7 @@ export async function reports(req: AuthRequest, res: Response, next: NextFunctio
 
 export async function remove(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { count } = await prisma.deal.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const { count } = await prisma.deal.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'deal', 'delete')] } });
     // Comments, attachments and tasks hang off this record by a loose
     // entityType/entityId pair, so the database cannot cascade them.
     if (count) await purgeEntityChildren('DEAL', req.params.id, req.user!.orgId);

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, History, RotateCcw, CalendarCheck, Pencil } from 'lucide-react';
+import { ChevronLeft, ChevronRight, History, RotateCcw, CalendarCheck, Pencil, Download } from 'lucide-react';
 import { api } from '../../../api/client';
 import {
   Card, CardHeader, Button, Modal, Badge, Field, Input, Select, Textarea, Alert, SkeletonTable, EmptyState, Avatar, IconButton,
@@ -16,6 +16,33 @@ const MANUAL_STATUSES: DayStatus[] = ['PRESENT', 'LATE', 'HALF_DAY', 'ABSENT', '
 function monthKey(d: Date) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
 function shiftMonth(m: string, delta: number) { const [y, mo] = m.split('-').map(Number); return monthKey(new Date(y, mo - 1 + delta, 1)); }
 function monthLabel(m: string) { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }); }
+/** Quotes a CSV cell when needed (commas, quotes, new lines). */
+const csvCell = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+
+/**
+ * The month as a spreadsheet for payroll: one row per person with the totals
+ * payroll uses (paid days, LOP, lates, overtime), then a code per day
+ * (P present, A absent, LV leave, ½ half day, O week off, H holiday…).
+ */
+function downloadRegisterCsv(rows: RegisterRow[], month: string) {
+  const days = rows[0]?.days ?? [];
+  const header = ['Employee', 'Department', 'Policy group', 'Working days', 'Paid days', 'LOP days', 'Present', 'Half days', 'Paid leave', 'Unpaid leave', 'Absent', 'Late arrivals', 'Late note', 'Overtime hours', ...days.map(d => d.date.slice(8, 10))];
+  const lines = [header, ...rows.map(r => [
+    r.user.name, r.user.department ?? '', r.policyGroup ?? '', r.summary.workingDays, r.summary.paidDays, r.summary.lopDays,
+    r.summary.presentDays, r.summary.halfDays, r.summary.leaveDays, r.summary.unpaidLeaveDays, r.summary.absentDays,
+    r.summary.lateCount, r.summary.lateConversion?.note ?? '', r.summary.overtimeHours,
+    // Days not finished yet: blank, or IN while someone is checked in today.
+    ...r.days.map(d => (d.pending ? (d.firstInAt ? 'IN' : '') : STATUS_SHORT[d.status] + (d.source === 'MANUAL' ? '*' : ''))),
+  ])];
+  const legend = ['', 'Codes: ' + Object.entries(STATUS_SHORT).map(([k, v]) => `${v}=${STATUS_LABEL[k as DayStatus]}`).join('; ') + '; IN = checked in, day in progress; blank = not yet; * = corrected by HR'];
+  const csv = '﻿' + [...lines, [], legend].map(l => l.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = `attendance-register-${month}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}
+
 function toLocalInput(iso: string | null) {
   if (!iso) return '';
   const d = new Date(iso); const p = (n: number) => String(n).padStart(2, '0');
@@ -23,12 +50,13 @@ function toLocalInput(iso: string | null) {
 }
 const fmtMin = (m: number) => (m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : '—');
 
-interface RegisterSectionProps { canEdit: boolean; onlyUserId?: string }
+interface RegisterSectionProps { canEdit: boolean; onlyUserId?: string; /** A TL / manager viewing their reports (read-only). */ team?: boolean }
 
-export function RegisterSection({ canEdit, onlyUserId }: RegisterSectionProps) {
+export function RegisterSection({ canEdit, onlyUserId, team }: RegisterSectionProps) {
   const [month, setMonth] = useState(monthKey(new Date()));
   const [search, setSearch] = useState('');
-  const { data, isLoading, isError } = useRegister(month, onlyUserId, canEdit && !onlyUserId);
+  const { todayKey } = useFormat();
+  const { data, isLoading, isError } = useRegister(month, onlyUserId, canEdit && !onlyUserId, team ? 'team' : undefined);
   const [selected, setSelected] = useState<{ row: RegisterRow; day: RegisterDay } | null>(null);
   const [historyFor, setHistoryFor] = useState<RegisterRow | null>(null);
 
@@ -39,19 +67,24 @@ export function RegisterSection({ canEdit, onlyUserId }: RegisterSectionProps) {
     return list.filter(r => r.user.name.toLowerCase().includes(q) || (r.user.department || '').toLowerCase().includes(q));
   }, [data, search]);
   const days = data?.rows?.[0]?.days ?? [];
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayKey();
 
   return (
     <Card>
       <CardHeader
-        title={onlyUserId ? 'Monthly register' : 'Attendance register'}
-        subtitle={onlyUserId ? 'Day-wise status computed from your policy; corrections by HR are marked' : 'Click any day to correct it. Manual corrections are audited.'}
+        title={onlyUserId ? 'Monthly register' : team ? 'Team register' : 'Attendance register'}
+        subtitle={onlyUserId ? 'Day-wise status computed from your policy; corrections by HR are marked' : team ? 'The people who report to you. Hover a day for details; corrections go through requests or HR.' : 'Click any day to correct it. Manual corrections are audited.'}
         actions={
           <div className="flex items-center gap-2">
             {!onlyUserId && <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Filter people…" className="w-44" />}
             <IconButton label="Previous month" icon={<ChevronLeft size={16} />} onClick={() => setMonth(m => shiftMonth(m, -1))} />
             <span className="text-sm font-medium text-fg min-w-[9rem] text-center">{monthLabel(month)}</span>
             <IconButton label="Next month" icon={<ChevronRight size={16} />} onClick={() => setMonth(m => shiftMonth(m, 1))} />
+            {!onlyUserId && (
+              <Button size="xs" variant="secondary" icon={<Download size={12} />} disabled={!rows.length} onClick={() => downloadRegisterCsv(rows, month)}>
+                Export CSV
+              </Button>
+            )}
           </div>
         }
       />
@@ -96,11 +129,11 @@ export function RegisterSection({ canEdit, onlyUserId }: RegisterSectionProps) {
                       <button
                         type="button"
                         disabled={!canEdit}
-                        title={`${d.date}: ${STATUS_LABEL[d.status]}${d.source === 'MANUAL' ? ' (manual)' : ''}${d.workedMinutes ? ` · ${fmtMin(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}`}
+                        title={d.pending ? `${d.date}: ${d.firstInAt ? 'checked in, day in progress' : 'not yet'}` : `${d.date}: ${STATUS_LABEL[d.status]}${d.source === 'MANUAL' ? ' (manual)' : ''}${d.workedMinutes ? ` · ${fmtMin(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}`}
                         onClick={() => setSelected({ row, day: d })}
-                        className={`relative w-7 h-7 rounded font-semibold tabular-nums ${STATUS_CLASS[d.status]} ${canEdit ? 'hover:ring-2 hover:ring-accent/60 cursor-pointer' : 'cursor-default'}`}
+                        className={`relative w-7 h-7 rounded font-semibold tabular-nums ${d.pending ? (d.firstInAt ? 'bg-accent-soft text-accent' : 'text-fg-subtle') : STATUS_CLASS[d.status]} ${canEdit ? 'hover:ring-2 hover:ring-accent/60 cursor-pointer' : 'cursor-default'}`}
                       >
-                        {STATUS_SHORT[d.status]}
+                        {d.pending ? (d.firstInAt ? '•' : '·') : STATUS_SHORT[d.status]}
                         {d.source === 'MANUAL' && <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-accent" aria-label="Manually corrected" />}
                       </button>
                     </td>
@@ -116,6 +149,8 @@ export function RegisterSection({ canEdit, onlyUserId }: RegisterSectionProps) {
           </table>
           <div className="flex flex-wrap gap-x-3 gap-y-1 px-3 py-2 text-[11px] text-fg-subtle border-t border-line-subtle">
             {(Object.keys(STATUS_LABEL) as DayStatus[]).map(s => <span key={s} className="inline-flex items-center gap-1"><span className={`inline-flex w-4 h-4 rounded items-center justify-center font-semibold ${STATUS_CLASS[s]}`}>{STATUS_SHORT[s]}</span>{STATUS_LABEL[s]}</span>)}
+            <span className="inline-flex items-center gap-1"><span className="inline-flex w-4 h-4 rounded items-center justify-center font-semibold bg-accent-soft text-accent">•</span>Checked in now</span>
+            <span className="inline-flex items-center gap-1"><span className="inline-flex w-4 h-4 rounded items-center justify-center font-semibold text-fg-subtle">·</span>Not yet</span>
             <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-accent" /> manual correction</span>
           </div>
         </div>

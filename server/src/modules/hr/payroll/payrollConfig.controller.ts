@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { prisma } from '../../../utils/prisma';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { AppError } from '../../../middleware/errorHandler';
+import { assertNotOwnRecord } from '../../../middleware/requireAccess';
 import { logAction } from '../../../utils/auditLog';
 import {
   ensureDefaultComponents, computePayslip, assertValidFormula, knownNames, periodFor, defaultPeriodInputs, inputsFromAttendance,
@@ -118,7 +119,9 @@ const CycleSchema = z.object({
 export async function ensureDefaultCycle(orgId: string) {
   const existing = await prisma.payrollCycle.findFirst({ where: { orgId, isDefault: true } });
   if (existing) return existing;
-  const any = await prisma.payrollCycle.findFirst({ where: { orgId } });
+  // Prefer an active cycle, the oldest first, so the pick is predictable.
+  const any = await prisma.payrollCycle.findFirst({ where: { orgId }, orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }] });
+  if (any && !any.isActive) return prisma.payrollCycle.update({ where: { id: any.id }, data: { isDefault: true, isActive: true } });
   if (any) return prisma.payrollCycle.update({ where: { id: any.id }, data: { isDefault: true } });
   return prisma.payrollCycle.create({ data: { orgId, name: 'Monthly', frequency: 'MONTHLY', isDefault: true } });
 }
@@ -139,14 +142,39 @@ export async function saveCycle(req: AuthRequest, res: Response, next: NextFunct
     const data = CycleSchema.parse(req.body);
     if ((data.frequency === 'WEEKLY' || data.frequency === 'BIWEEKLY') && data.startWeekday == null) throw new AppError(400, 'Weekly cycles need a start weekday');
     if (data.frequency === 'CUSTOM' && (!data.anchorDate || !data.lengthDays)) throw new AppError(400, 'Custom cycles need an anchor date and a length in days');
-    const payload = { ...data, anchorDate: data.anchorDate ? parseDateOnly(data.anchorDate) : null };
+    // Without an anchor, which weeks pair up depends on the date payroll is run
+    // for, so two runs could overlap and pay the same week twice.
+    if (data.frequency === 'BIWEEKLY' && !data.anchorDate) throw new AppError(400, 'Bi-weekly cycles need an anchor date (any day a two-week period started)');
+    const payload = {
+      ...data,
+      startWeekday: data.frequency === 'WEEKLY' || data.frequency === 'BIWEEKLY' ? data.startWeekday : null,
+      anchorDate: data.anchorDate && (data.frequency === 'BIWEEKLY' || data.frequency === 'CUSTOM') ? parseDateOnly(data.anchorDate) : null,
+      lengthDays: data.frequency === 'CUSTOM' ? data.lengthDays : null,
+    };
     const id = req.params.id;
-    if (data.isDefault) await prisma.payrollCycle.updateMany({ where: { orgId }, data: { isDefault: false } });
-    const cycle = id
-      ? await prisma.payrollCycle.update({ where: { id }, data: payload })
-      : await prisma.payrollCycle.create({ data: { orgId, ...payload } });
-    if (id && cycle.orgId !== orgId) throw new AppError(404, 'Cycle not found');
-    logAction(req.user!.id, id ? 'UPDATE' : 'CREATE', 'PayrollCycle', cycle.id, data);
+    // Check the cycle is ours *before* writing anything — updating by id alone
+    // let one organisation change another's cycle (and cleared our default first).
+    const existing = id ? await prisma.payrollCycle.findFirst({ where: { id, orgId }, include: { _count: { select: { runs: true, salaries: { where: { isActive: true } } } } } }) : null;
+    if (id && !existing) throw new AppError(404, 'Cycle not found');
+    if (existing) {
+      if (existing.isDefault && !data.isDefault) throw new AppError(400, 'This is the default cycle — make another cycle the default instead of unticking it here');
+      if (existing.isDefault && !data.isActive) throw new AppError(400, "The default cycle can't be made inactive");
+      if (!data.isActive && existing._count.salaries > 0) throw new AppError(400, `${existing._count.salaries} employee${existing._count.salaries === 1 ? ' is' : 's are'} paid on this cycle — move them to another cycle before making it inactive`);
+      // Existing runs were cut with the old timing; recalculating them with new
+      // timing would give a period length that doesn't match their dates.
+      const timingChanged = existing.frequency !== payload.frequency || (existing.startWeekday ?? null) !== (payload.startWeekday ?? null)
+        || (existing.anchorDate?.getTime() ?? null) !== (payload.anchorDate?.getTime() ?? null) || (existing.lengthDays ?? null) !== (payload.lengthDays ?? null);
+      if (timingChanged && existing._count.runs > 0) throw new AppError(400, `This cycle already has ${existing._count.runs} payroll run${existing._count.runs === 1 ? '' : 's'}, so its timing can't change. Create a new cycle and move people to it.`);
+    } else if (data.isDefault && !data.isActive) {
+      throw new AppError(400, "The default cycle can't be inactive");
+    }
+    const cycle = await prisma.$transaction(async tx => {
+      if (data.isDefault) await tx.payrollCycle.updateMany({ where: { orgId, ...(id ? { id: { not: id } } : {}) }, data: { isDefault: false } });
+      return id
+        ? tx.payrollCycle.update({ where: { id }, data: payload })
+        : tx.payrollCycle.create({ data: { orgId, ...payload } });
+    });
+    logAction(req.user!.id, id ? 'UPDATE' : 'CREATE', 'PayrollCycle', cycle.id, { ...data, before: existing ? { frequency: existing.frequency, isDefault: existing.isDefault, isActive: existing.isActive } : undefined });
     res.json({ ...cycle, currentPeriod: periodFor(cycle, new Date()) });
   } catch (err) { next(err); }
 }
@@ -214,6 +242,7 @@ export async function upsertEmployeeSalary(req: AuthRequest, res: Response, next
   try {
     const orgId = req.user!.orgId;
     const data = EmployeeSalarySchema.parse(req.body);
+    assertNotOwnRecord(req, data.userId, 'set the salary');
     const employee = await prisma.user.findFirst({ where: { id: data.userId, orgId, isActive: true } });
     if (!employee) throw new AppError(404, 'Employee not found');
     const comps = await prisma.salaryComponent.findMany({ where: { orgId }, select: { code: true } });
@@ -222,6 +251,9 @@ export async function upsertEmployeeSalary(req: AuthRequest, res: Response, next
       if (o.formula) assertValidFormula(o.formula, comps);
     }
     const cycleId = data.payrollCycleId ?? (await ensureDefaultCycle(orgId)).id;
+    if (data.payrollCycleId && !(await prisma.payrollCycle.findFirst({ where: { id: data.payrollCycleId, orgId, isActive: true }, select: { id: true } }))) {
+      throw new AppError(400, 'That payroll cycle was not found or is inactive');
+    }
     const [, row] = await prisma.$transaction([
       prisma.employeeSalary.updateMany({ where: { orgId, userId: data.userId, isActive: true }, data: { isActive: false } }),
       prisma.employeeSalary.create({

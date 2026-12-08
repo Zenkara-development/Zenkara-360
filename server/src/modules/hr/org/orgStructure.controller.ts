@@ -6,6 +6,7 @@ import { AppError } from '../../../middleware/errorHandler';
 import { logAction } from '../../../utils/auditLog';
 import { getPermCtx, assertCan, invalidateAllPermCtx } from '../../../utils/permissions';
 import { purgeEntityChildren } from '../../../utils/entityCleanup';
+import { linkUnlinkedOfficeLocations } from '../../../utils/officeLocationLink';
 
 /**
  * Departments, teams and locations — the org-structure primitives that
@@ -17,6 +18,35 @@ import { purgeEntityChildren } from '../../../utils/entityCleanup';
  * is a deprecated mirror, not a second source of truth: Department.id is
  * authoritative and the string is derived from it.
  */
+
+// ═══ Shared checks ═══════════════════════════════════════════════════════════
+
+/** Parent / head / lead / department ids must belong to the caller's organisation. */
+async function assertOrgRefs(orgId: string, refs: { parentId?: string | null; headId?: string | null; leadId?: string | null; departmentId?: string | null }) {
+  const [parent, head, lead, dept] = await Promise.all([
+    refs.parentId ? prisma.department.findFirst({ where: { id: refs.parentId, orgId }, select: { id: true } }) : true,
+    refs.headId ? prisma.employee.findFirst({ where: { id: refs.headId, orgId, employmentStatus: { not: 'EXITED' } }, select: { id: true } }) : true,
+    refs.leadId ? prisma.employee.findFirst({ where: { id: refs.leadId, orgId, employmentStatus: { not: 'EXITED' } }, select: { id: true } }) : true,
+    refs.departmentId ? prisma.department.findFirst({ where: { id: refs.departmentId, orgId }, select: { id: true } }) : true,
+  ]);
+  if (!parent) throw new AppError(400, 'That parent department was not found');
+  if (!head) throw new AppError(400, 'That head of department was not found (or has left)');
+  if (!lead) throw new AppError(400, 'That team lead was not found (or has left)');
+  if (!dept) throw new AppError(400, 'That department was not found');
+}
+
+/** The team lead is also a member with role LEAD; a replaced lead stays on as a member. */
+async function syncTeamLead(teamId: string, leadId: string | null | undefined) {
+  if (leadId === undefined) return;
+  await prisma.teamMember.updateMany({ where: { teamId, role: 'LEAD', ...(leadId ? { employeeId: { not: leadId } } : {}) }, data: { role: 'MEMBER' } });
+  if (leadId) {
+    await prisma.teamMember.upsert({
+      where: { teamId_employeeId: { teamId, employeeId: leadId } },
+      update: { role: 'LEAD' },
+      create: { teamId, employeeId: leadId, role: 'LEAD' },
+    });
+  }
+}
 
 // ═══ Departments ═════════════════════════════════════════════════════════════
 
@@ -88,6 +118,7 @@ export async function createDepartment(req: AuthRequest, res: Response, next: Ne
 
     const clash = await prisma.department.findFirst({ where: { orgId, name: data.name } });
     if (clash) throw new AppError(409, 'A department with that name already exists');
+    await assertOrgRefs(orgId, data);
 
     const dept = await prisma.department.create({
       data: { ...data, orgId, parentId: data.parentId ?? null, headId: data.headId ?? null },
@@ -110,6 +141,11 @@ export async function updateDepartment(req: AuthRequest, res: Response, next: Ne
     if (!existing) throw new AppError(404, 'Department not found');
 
     const data = DepartmentSchema.partial().parse(req.body);
+    await assertOrgRefs(orgId, data);
+    if (data.name && data.name !== existing.name) {
+      const clash = await prisma.department.findFirst({ where: { orgId, name: data.name, id: { not: existing.id } } });
+      if (clash) throw new AppError(409, 'A department with that name already exists');
+    }
 
     if (data.parentId) {
       if (data.parentId === existing.id) throw new AppError(400, 'A department cannot be its own parent');
@@ -221,11 +257,14 @@ export async function createTeam(req: AuthRequest, res: Response, next: NextFunc
 
     const clash = await prisma.team.findFirst({ where: { orgId, name: data.name } });
     if (clash) throw new AppError(409, 'A team with that name already exists');
+    await assertOrgRefs(orgId, data);
 
-    const team = await prisma.team.create({
+    const created = await prisma.team.create({
       data: { ...data, orgId, departmentId: data.departmentId ?? null, leadId: data.leadId ?? null },
-      include: teamInclude,
     });
+    await syncTeamLead(created.id, data.leadId ?? null);
+    const team = await prisma.team.findUniqueOrThrow({ where: { id: created.id }, include: teamInclude });
+    logAction(req.user!.id, 'CREATE', 'TEAM', team.id, { name: team.name });
     invalidateAllPermCtx(); // team membership feeds TEAM-scoped permissions
     res.status(201).json(team);
   } catch (err) {
@@ -237,14 +276,20 @@ export async function updateTeam(req: AuthRequest, res: Response, next: NextFunc
   try {
     const ctx = await getPermCtx(req.user!);
     assertCan(ctx, 'hr.team.update');
-    const existing = await prisma.team.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const orgId = req.user!.orgId;
+    const existing = await prisma.team.findFirst({ where: { id: req.params.id, orgId } });
     if (!existing) throw new AppError(404, 'Team not found');
 
-    const team = await prisma.team.update({
-      where: { id: existing.id },
-      data: TeamSchema.partial().parse(req.body),
-      include: teamInclude,
-    });
+    const data = TeamSchema.partial().parse(req.body);
+    await assertOrgRefs(orgId, data);
+    if (data.name && data.name !== existing.name) {
+      const clash = await prisma.team.findFirst({ where: { orgId, name: data.name, id: { not: existing.id } } });
+      if (clash) throw new AppError(409, 'A team with that name already exists');
+    }
+    await prisma.team.update({ where: { id: existing.id }, data });
+    await syncTeamLead(existing.id, data.leadId);
+    const team = await prisma.team.findUniqueOrThrow({ where: { id: existing.id }, include: teamInclude });
+    logAction(req.user!.id, 'UPDATE', 'TEAM', team.id, { fields: Object.keys(data) });
     invalidateAllPermCtx();
     res.json(team);
   } catch (err) {
@@ -338,6 +383,9 @@ export async function listLocations(req: AuthRequest, res: Response, next: NextF
   try {
     const ctx = await getPermCtx(req.user!);
     assertCan(ctx, 'hr.location.read');
+    // Office locations created in HR Settings before they were linked still
+    // need their HR Location — link them (this org only) before listing.
+    await linkUnlinkedOfficeLocations(req.user!.orgId);
     const rows = await prisma.location.findMany({
       where: { orgId: req.user!.orgId },
       include: {

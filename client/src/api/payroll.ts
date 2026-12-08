@@ -34,6 +34,10 @@ export interface Line { code: string; name: string; category: Category; amount: 
 export interface AttendanceBasis {
   policyGroup?: string; byStatus?: Record<string, number>; lateCount?: number; absentDays?: number; unpaidLeaveDays?: number;
   lateConversion?: { note: string; extraLopDays: number }; futureDaysAssumedPaid?: number; manualCorrections?: number;
+  /** Leavers: last working day, and the working days after it that are unpaid. */
+  lastWorkingDate?: string; daysAfterLeaving?: number;
+  /** Leave still waiting for a decision in this period (counted unpaid until decided). */
+  pendingLeaveDays?: number;
 }
 export interface Preview {
   period: Period;

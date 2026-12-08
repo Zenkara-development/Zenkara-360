@@ -1,24 +1,28 @@
 import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
+import { hashPassword, verifyPassword } from '../../../utils/password';
 import crypto from 'crypto';
-import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { optionalField, optionalText, emailField } from '../../../utils/zodHelpers';
 import { prisma } from '../../../utils/prisma';
 import { Prisma } from '@prisma/client';
 import { AppError } from '../../../middleware/errorHandler';
+import { orgAccess, PRODUCTS } from '../../../utils/orgProducts';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { logAction } from '../../../utils/auditLog';
 import { verifyTotpLogin } from '../../totp/totp.controller';
 import { sendMail, emailTemplates } from '../../../utils/mailer';
 // New logins become employees automatically — see utils/employeeProvisioning.ts.
 import { ensureEmployeeForUser } from '../../../utils/employeeProvisioning';
+import { decideSignupRequest } from '../../../utils/orgProvisioning';
+import { assertOrgActive } from '../../../utils/orgStatus';
 import { assertSeatAvailable } from '../../../utils/licensing';
-import { demoLoginEmail, DEMO_VERTICAL_SLUGS, DEFAULT_VERTICAL, loginEmailFor } from '../../../utils/seedDemoData';
+import { DEMO_LOGIN_EMAIL, DEMO_VERTICAL_SLUGS, DEFAULT_VERTICAL, loginEmailFor } from '../../../utils/seedDemoData';
 import { verifyGoogleIdToken, isGoogleSsoConfigured } from '../../../utils/googleAuth';
 import { decryptSecret } from '../../../utils/crypto';
 import { buildEntraAuthUrl, exchangeEntraCode, fetchEntraProfile, fetchEntraGroups } from '../../../utils/entraAuth';
 import { resolveRoleForGroups } from '../../directory/roleMapping';
+import { signAccessToken, signState, verifyState } from '../../../utils/tokens';
 
 const RegisterSchema = z.object({
   name: z.string().min(2),
@@ -90,11 +94,8 @@ function hashToken(token: string) {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-function signAccessToken(user: { id: string; role: string; email: string; orgId: string }) {
-  return jwt.sign(user, process.env.JWT_SECRET!, {
-    expiresIn: (process.env.JWT_EXPIRES_IN || '15m') as jwt.SignOptions['expiresIn'],
-  });
-}
+// signAccessToken now lives in utils/tokens.ts (adds the typ:'access' claim
+// that authenticate() requires).
 
 function generateRefreshToken() {
   return crypto.randomBytes(64).toString('hex');
@@ -135,7 +136,7 @@ export async function register(req: Request, res: Response, next: NextFunction) 
     const existing = await prisma.user.findUnique({ where: { email: data.email } });
     if (existing) throw new AppError(409, 'Email already registered');
 
-    const passwordHash = await bcrypt.hash(data.password, 12);
+    const passwordHash = await hashPassword(data.password);
     const token = crypto.randomBytes(32).toString('hex');
 
     // Re-submitting while still pending (e.g. the admin hasn't gotten to the
@@ -207,55 +208,11 @@ export async function orgSignupInfo(req: Request, res: Response, next: NextFunct
 export async function approveOrgSignup(req: Request, res: Response, next: NextFunction) {
   try {
     const { token, action } = ApproveOrgSignupSchema.parse(req.body);
-
-    const request = await prisma.orgSignupRequest.findUnique({ where: { token } });
+    const request = await prisma.orgSignupRequest.findUnique({ where: { token }, select: { id: true } });
     if (!request) throw new AppError(404, 'Signup request not found');
-    if (request.status !== 'PENDING') throw new AppError(400, `Request already ${request.status.toLowerCase()}`);
-
-    if (action === 'reject') {
-      await prisma.orgSignupRequest.update({
-        where: { id: request.id },
-        data: { status: 'REJECTED', decidedAt: new Date() },
-      });
-      return res.json({ status: 'REJECTED' });
-    }
-
-    // Re-check — email could've been registered by another route since the request was submitted
-    const existing = await prisma.user.findUnique({ where: { email: request.email } });
-    if (existing) {
-      await prisma.orgSignupRequest.update({
-        where: { id: request.id },
-        data: { status: 'REJECTED', decidedAt: new Date() },
-      });
-      throw new AppError(409, 'Email was already registered elsewhere — request auto-rejected');
-    }
-
-    const slug = await uniqueSlug(slugify(request.organizationName));
-    const { user, org } = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      const org = await tx.organization.create({
-        data: { name: request.organizationName, slug },
-      });
-      const user = await tx.user.create({
-        data: { name: request.name, email: request.email, passwordHash: request.passwordHash, role: 'SUPER_ADMIN', orgId: org.id },
-        select: { id: true, name: true, email: true, role: true, orgId: true, avatarUrl: true },
-      });
-      return { user, org };
-    });
-
-    await prisma.orgSignupRequest.update({
-      where: { id: request.id },
-      data: { status: 'APPROVED', decidedAt: new Date() },
-    });
-
-    // The founder is staff too — without this their own org has an employee
-    // list that doesn't contain them.
-    await ensureEmployeeForUser(user.id);
-
-    // orgId included for consistency, though a just-created org will always
-    // fall through to the platform mailer here (no EmailAccount yet).
-    sendMail({ ...emailTemplates.orgSignupApproved(user.email, user.name, org.name, `${FRONTEND_URL}/login`), orgId: org.id }).catch(() => {});
-
-    res.json({ status: 'APPROVED', org: { id: org.id, name: org.name, slug: org.slug } });
+    // Same code path as approving from the platform admin console.
+    const result = await decideSignupRequest(request.id, action);
+    res.json(result.status === 'REJECTED' ? { status: 'REJECTED' } : { status: 'APPROVED', org: result.org });
   } catch (err) { next(err); }
 }
 
@@ -268,7 +225,7 @@ export async function login(req: Request, res: Response, next: NextFunction) {
       include: { org: { select: { id: true, name: true, slug: true } } },
     });
     if (!user || !user.isActive) throw new AppError(401, 'Invalid credentials');
-    const valid = await bcrypt.compare(data.password, user.passwordHash);
+    const valid = await verifyPassword(data.password, user.passwordHash);
     if (!valid) throw new AppError(401, 'Invalid credentials');
 
     // 2FA gate — previously verifyTotpLogin() was implemented but never
@@ -293,6 +250,7 @@ export async function login(req: Request, res: Response, next: NextFunction) {
     const rawRefresh = generateRefreshToken();
     await storeRefreshToken(user.id, rawRefresh);
 
+    await assertOrgActive(orgId);
     const access = signAccessToken({ id: user.id, role: user.role, email: user.email, orgId });
     logAction(user.id, 'LOGIN', 'User', user.id, { email: user.email });
     res.json({ user: userPayload(user, user.org), access, refresh: rawRefresh });
@@ -310,9 +268,15 @@ export async function login(req: Request, res: Response, next: NextFunction) {
  */
 export async function demoLogin(req: Request, res: Response, next: NextFunction) {
   try {
+    // A passwordless Super Admin login must not exist on a real customer
+    // deployment by accident. In production it is off unless the operator
+    // explicitly opts in (a dedicated demo instance sets ENABLE_DEMO_LOGIN=true).
+    if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DEMO_LOGIN !== 'true') {
+      throw new AppError(404, 'Demo login is not enabled on this server');
+    }
     const requested = String(req.query.vertical || '');
     const vertical = DEMO_VERTICAL_SLUGS.includes(requested) ? requested : DEFAULT_VERTICAL;
-    const loginEmail = vertical === DEFAULT_VERTICAL ? demoLoginEmail() : loginEmailFor(vertical);
+    const loginEmail = vertical === DEFAULT_VERTICAL ? DEMO_LOGIN_EMAIL : loginEmailFor(vertical);
     const user = await prisma.user.findUnique({
       where: { email: loginEmail },
       include: { org: { select: { id: true, name: true, slug: true } } },
@@ -331,6 +295,7 @@ export async function demoLogin(req: Request, res: Response, next: NextFunction)
     const rawRefresh = generateRefreshToken();
     await storeRefreshToken(user.id, rawRefresh);
 
+    await assertOrgActive(orgId);
     const access = signAccessToken({ id: user.id, role: user.role, email: user.email, orgId });
     logAction(user.id, 'LOGIN', 'User', user.id, { email: user.email, demo: true });
     res.json({ user: userPayload(user, user.org), access, refresh: rawRefresh });
@@ -349,6 +314,7 @@ export async function acceptInvite(req: Request, res: Response, next: NextFuncti
     if (!invite) throw new AppError(404, 'Invite not found');
     if (invite.usedAt) throw new AppError(400, 'Invite already used');
     if (invite.expiresAt < new Date()) throw new AppError(400, 'Invite expired');
+    await assertOrgActive(invite.orgId);
 
     const existing = await prisma.user.findUnique({ where: { email: invite.email } });
     if (existing) throw new AppError(409, 'Email already registered');
@@ -358,8 +324,8 @@ export async function acceptInvite(req: Request, res: Response, next: NextFuncti
     // concurrently, or the org's plan got downgraded in the meantime).
     await assertSeatAvailable(invite.orgId, invite.role);
 
-    const passwordHash = await bcrypt.hash(data.password, 12);
-    const user = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const passwordHash = await hashPassword(data.password);
+    const user = await prisma.$transaction(async (tx) => {
       const u = await tx.user.create({
         data: {
           name: data.name,
@@ -434,6 +400,7 @@ export async function refreshToken(req: Request, res: Response, next: NextFuncti
     await storeRefreshToken(user.id, rawRefresh);
 
     const orgId = user.orgId ?? '';
+    await assertOrgActive(orgId);
     const access = signAccessToken({ id: user.id, role: user.role, email: user.email, orgId });
     res.json({ access, refresh: rawRefresh });
   } catch (err) { next(err); }
@@ -462,6 +429,14 @@ export async function me(req: AuthRequest, res: Response, next: NextFunction) {
     });
     if (!user) throw new AppError(404, 'User not found');
     res.json(user);
+  } catch (err) { next(err); }
+}
+
+/** GET /auth/products — products switched on and single features switched off for the caller's org. */
+export async function myProducts(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const orgId = req.user!.orgId;
+    res.json(orgId ? await orgAccess(orgId) : { products: [...PRODUCTS], disabledFeatures: [] });
   } catch (err) { next(err); }
 }
 
@@ -510,9 +485,9 @@ export async function changePassword(req: AuthRequest, res: Response, next: Next
     const { currentPassword, newPassword } = ChangePasswordSchema.parse(req.body);
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
     if (!user) throw new AppError(404, 'User not found');
-    const valid = await bcrypt.compare(currentPassword, user.passwordHash);
+    const valid = await verifyPassword(currentPassword, user.passwordHash);
     if (!valid) throw new AppError(400, 'Current password is incorrect');
-    const hash = await bcrypt.hash(newPassword, 12);
+    const hash = await hashPassword(newPassword);
     await prisma.user.update({ where: { id: req.user!.id }, data: { passwordHash: hash } });
     // Revoke all refresh tokens so other sessions are invalidated
     await prisma.refreshToken.deleteMany({ where: { userId: req.user!.id } });
@@ -573,7 +548,7 @@ export async function resetPassword(req: Request, res: Response, next: NextFunct
     if (!stored || stored.usedAt) throw new AppError(400, 'Reset link is invalid or has already been used');
     if (stored.expiresAt < new Date()) throw new AppError(400, 'Reset link has expired — request a new one');
 
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await hashPassword(password);
     await prisma.$transaction([
       prisma.user.update({ where: { id: stored.userId }, data: { passwordHash } }),
       prisma.passwordResetToken.update({ where: { id: stored.id }, data: { usedAt: new Date() } }),
@@ -616,6 +591,7 @@ export async function googleLogin(req: Request, res: Response, next: NextFunctio
     const rawRefresh = generateRefreshToken();
     await storeRefreshToken(user.id, rawRefresh);
 
+    await assertOrgActive(orgId);
     const access = signAccessToken({ id: user.id, role: user.role, email: user.email, orgId });
     logAction(user.id, 'LOGIN', 'User', user.id, { email: user.email, method: 'google' });
     res.json({ user: userPayload(user, user.org), access, refresh: rawRefresh });
@@ -681,7 +657,7 @@ export async function entraLoginRedirect(req: Request, res: Response) {
     if (!config) return res.redirect(`${FRONTEND_URL}/login?error=sso_not_found`);
     if (!config.isEnabled) return res.redirect(`${FRONTEND_URL}/login?error=sso_disabled`);
 
-    const state = jwt.sign({ orgId: config.orgId }, process.env.JWT_SECRET!, { expiresIn: '10m' });
+    const state = signState('entra_state', { orgId: config.orgId });
     res.redirect(buildEntraAuthUrl({ tenantId: config.tenantId, clientId: config.clientId, state }));
   } catch (err) {
     console.error('[entra] login redirect failed:', err);
@@ -699,7 +675,7 @@ export async function entraCallback(req: Request, res: Response) {
 
     let orgId: string;
     try {
-      ({ orgId } = jwt.verify(state, process.env.JWT_SECRET!) as { orgId: string });
+      ({ orgId } = verifyState<{ orgId: string }>('entra_state', state));
     } catch {
       return fail('Your sign-in link expired — please try again.');
     }
@@ -777,6 +753,7 @@ export async function entraCallback(req: Request, res: Response) {
 
     const rawRefresh = generateRefreshToken();
     await storeRefreshToken(user.id, rawRefresh);
+    await assertOrgActive(user.orgId ?? '');
     const access = signAccessToken({ id: user.id, role: user.role, email: user.email, orgId: user.orgId ?? '' });
     logAction(user.id, 'LOGIN', 'User', user.id, { email: user.email, method: 'entra' });
 

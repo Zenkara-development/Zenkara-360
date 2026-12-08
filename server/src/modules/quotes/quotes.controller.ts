@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '../../utils/prisma';
+import { recordScope } from '../../utils/recordScope';
 import { AuthRequest } from '../../middleware/authenticate';
 import { AppError } from '../../middleware/errorHandler';
 import { runWorkflows } from '../../utils/workflow-engine';
@@ -32,7 +33,7 @@ const include = {
 export async function list(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const { dealId, status } = req.query as Record<string, string>;
-    const where: any = { orgId: req.user!.orgId };
+    const where: any = { orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'quote')] };
     if (dealId) where.dealId = dealId;
     if (status) where.status = status;
     const quotes = await prisma.quote.findMany({ where, include, orderBy: { createdAt: 'desc' } });
@@ -63,7 +64,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
 export async function getOne(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const quote = await prisma.quote.findFirst({
-      where: { id: req.params.id, orgId: req.user!.orgId },
+      where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'quote')] },
       include,
     });
     if (!quote) throw new AppError(404, 'Quote not found');
@@ -74,7 +75,7 @@ export async function getOne(req: AuthRequest, res: Response, next: NextFunction
 export async function update(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const { lines, ...data } = QuoteSchema.partial().parse(req.body);
-    const quote = await prisma.quote.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const quote = await prisma.quote.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'quote', 'update')] } });
     if (!quote) throw new AppError(404, 'Quote not found');
 
     // Replace lines if provided
@@ -100,7 +101,7 @@ export async function changeStatus(req: AuthRequest, res: Response, next: NextFu
     const { status } = z.object({
       status: z.enum(['DRAFT', 'SENT', 'ACCEPTED', 'REJECTED']),
     }).parse(req.body);
-    const quote = await prisma.quote.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const quote = await prisma.quote.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'quote', 'update')] } });
     if (!quote) throw new AppError(404, 'Quote not found');
     const updated = await prisma.quote.update({ where: { id: req.params.id }, data: { status }, include });
     runWorkflows({ trigger: 'QUOTE_STATUS_CHANGED', orgId: req.user!.orgId, entityType: 'QUOTE', entityId: updated.id, entity: updated as any, previousEntity: quote as any }).catch(() => {});
@@ -110,7 +111,7 @@ export async function changeStatus(req: AuthRequest, res: Response, next: NextFu
 
 export async function remove(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { count } = await prisma.quote.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const { count } = await prisma.quote.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'quote', 'delete')] } });
     // Comments, attachments and tasks hang off this record by a loose
     // entityType/entityId pair, so the database cannot cascade them.
     if (count) await purgeEntityChildren('QUOTE', req.params.id, req.user!.orgId);
@@ -128,16 +129,24 @@ export async function remove(req: AuthRequest, res: Response, next: NextFunction
 // the customer being quoted, not published anywhere.
 
 function quoteShareToken(quoteId: string): string {
-  // No hardcoded fallback — a guessable key would let anyone forge share links.
+  // No hardcoded fallback: JWT_SECRET is required at boot (utils/env.ts), so a
+  // publicly-known 'dev-secret' can never end up signing real share links.
   const secret = process.env.QUOTE_SHARE_SECRET || process.env.JWT_SECRET;
-  if (!secret) throw new AppError(500, 'Server misconfigured: set QUOTE_SHARE_SECRET (or JWT_SECRET)');
+  if (!secret) throw new AppError(500, 'Share links are not configured on this server');
   return crypto.createHmac('sha256', secret).update(quoteId).digest('hex').slice(0, 32);
+}
+
+/** Constant-time comparison, so response timing can't be used to guess a token byte by byte. */
+function shareTokenMatches(quoteId: string, supplied: string): boolean {
+  const expected = Buffer.from(quoteShareToken(quoteId));
+  const given = Buffer.from(supplied);
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
 }
 
 /** GET /quotes/:id/share-link — staff-only; returns the public URL to send to the customer */
 export async function getShareLink(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const quote = await prisma.quote.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const quote = await prisma.quote.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'quote', 'update')] } });
     if (!quote) throw new AppError(404, 'Quote not found');
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
     const link = `${frontendUrl}/quote/${quote.id}?t=${quoteShareToken(quote.id)}`;
@@ -150,7 +159,7 @@ export async function publicView(req: Request, res: Response, next: NextFunction
   try {
     const { id } = req.params;
     const token = String(req.query.t || '');
-    if (!token || token !== quoteShareToken(id)) throw new AppError(404, 'Quote not found');
+    if (!token || !shareTokenMatches(id, token)) throw new AppError(404, 'Quote not found');
     const quote = await prisma.quote.findUnique({
       where: { id },
       include: {
@@ -187,7 +196,7 @@ export async function publicAccept(req: Request, res: Response, next: NextFuncti
   try {
     const { id } = req.params;
     const body = AcceptSchema.parse(req.body);
-    if (body.token !== quoteShareToken(id)) throw new AppError(404, 'Quote not found');
+    if (!shareTokenMatches(id, body.token)) throw new AppError(404, 'Quote not found');
 
     const quote = await prisma.quote.findUnique({ where: { id } });
     if (!quote) throw new AppError(404, 'Quote not found');

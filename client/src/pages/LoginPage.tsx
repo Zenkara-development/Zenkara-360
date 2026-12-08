@@ -117,6 +117,7 @@ const SSO_ERRORS: Record<string, string> = {
   sso_not_found: "That sign-in link isn't recognized. Check the link with your admin.",
   sso_disabled: 'Single sign-on is currently turned off for your organization. Sign in with your password instead.',
   sso_error: 'Something went wrong starting Microsoft sign-in. Please try again.',
+  org_suspended: "Your organization's access has been suspended. Contact the platform administrator.",
 };
 
 export function LoginPage() {
@@ -151,6 +152,8 @@ export function LoginPage() {
       // was fine. Only a real 401 is a credentials problem.
       if (isTransientError(err)) {
         setError('Could not reach the server — it may be waking up. Please wait a moment and try again.');
+      } else if (err?.response?.data?.code === 'ORG_SUSPENDED') {
+        setError(err.response.data.error);
       } else if (needsTotp) {
         setError('Invalid or expired code. Please try again.');
       } else {

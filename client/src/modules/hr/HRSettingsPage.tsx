@@ -4,10 +4,11 @@ import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { can } from '../../shared/permissions';
 import {
-  PageHeader, PageBody, Card, CardHeader, Button, Modal, Badge, EmptyState, Tabs,
-  RowActions, Field, Input, Checkbox, Alert, SkeletonTable, Toggle,
+  PageHeader, PageBody, Card, CardHeader, Button, Modal, Badge, EmptyState,
+  RowActions, Field, Input, Select, Checkbox, Alert, SkeletonTable, Toggle,
+  Tabs,
 } from '../../shared/components';
-import { Building2, Plus, Pencil, Trash2, Tag, ScanFace, Settings2, Clock, CalendarDays } from 'lucide-react';
+import { Plus, Pencil, Trash2, Tag, ScanFace, Building2, Clock, CalendarDays, Settings2 } from 'lucide-react';
 import { PolicyGroupsSection } from './attendance/PolicyGroupsSection';
 import { HolidaysSection } from './attendance/HolidaysSection';
 import { OfficeLocationsSection } from './attendance/OfficeLocationsSection';
@@ -15,9 +16,18 @@ import { OfficeLocationsSection } from './attendance/OfficeLocationsSection';
 interface LeaveType {
   id: string; name: string; annualQuota: number; isPaid: boolean; color: string; isActive: boolean;
   carryForward?: boolean; carryForwardMaxDays?: number; carryForwardExpiryMonths?: number; allowHalfDay?: boolean; isUnlimited?: boolean;
+  minNoticeDays?: number; maxConsecutiveDays?: number; allowBackdated?: boolean; backdatedMaxDays?: number; documentRequiredAfterDays?: number;
+  sandwichRule?: boolean; accrual?: 'ANNUAL' | 'MONTHLY'; prorateFirstYear?: boolean; allowedDuringProbation?: boolean;
+  approvalFlow?: 'MANAGER' | 'MANAGER_HR' | 'TWO_LEVEL'; isCompOff?: boolean; compOffExpiryDays?: number; encashable?: boolean;
 }
 
-const emptyType = { name: '', annualQuota: '12', isPaid: true, color: '#4f46e5', carryForward: false, carryForwardMaxDays: '0', carryForwardExpiryMonths: '0', allowHalfDay: true, isUnlimited: false };
+const emptyType = {
+  name: '', annualQuota: '12', isPaid: true, color: '#4f46e5', carryForward: false, carryForwardMaxDays: '0', carryForwardExpiryMonths: '0', allowHalfDay: true, isUnlimited: false,
+  minNoticeDays: '0', maxConsecutiveDays: '0', allowBackdated: true, backdatedMaxDays: '0', documentRequiredAfterDays: '0', sandwichRule: false,
+  accrual: 'ANNUAL' as 'ANNUAL' | 'MONTHLY', prorateFirstYear: false, allowedDuringProbation: true, approvalFlow: 'MANAGER' as 'MANAGER' | 'MANAGER_HR' | 'TWO_LEVEL',
+  isCompOff: false, compOffExpiryDays: '90', encashable: false,
+};
+const FLOW_LABEL = { MANAGER: 'Manager', MANAGER_HR: 'Manager → HR', TWO_LEVEL: "Manager → manager's manager" } as const;
 
 const COLOR_SWATCHES = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777', '#64748b'];
 
@@ -35,7 +45,10 @@ function LeaveTypesSection() {
 
   const save = useMutation({
     mutationFn: () => {
-      const payload = { name: form.name, annualQuota: Number(form.annualQuota), isPaid: form.isPaid, color: form.color, carryForward: form.carryForward, carryForwardMaxDays: Number(form.carryForwardMaxDays) || 0, carryForwardExpiryMonths: Number(form.carryForwardExpiryMonths) || 0, allowHalfDay: form.allowHalfDay, isUnlimited: form.isUnlimited };
+      const payload = { name: form.name, annualQuota: Number(form.annualQuota), isPaid: form.isPaid, color: form.color, carryForward: form.carryForward, carryForwardMaxDays: Number(form.carryForwardMaxDays) || 0, carryForwardExpiryMonths: Number(form.carryForwardExpiryMonths) || 0, allowHalfDay: form.allowHalfDay, isUnlimited: form.isUnlimited,
+        minNoticeDays: Number(form.minNoticeDays) || 0, maxConsecutiveDays: Number(form.maxConsecutiveDays) || 0, allowBackdated: form.allowBackdated, backdatedMaxDays: Number(form.backdatedMaxDays) || 0,
+        documentRequiredAfterDays: Number(form.documentRequiredAfterDays) || 0, sandwichRule: form.sandwichRule, accrual: form.accrual, prorateFirstYear: form.prorateFirstYear,
+        allowedDuringProbation: form.allowedDuringProbation, approvalFlow: form.approvalFlow, isCompOff: form.isCompOff, compOffExpiryDays: Number(form.compOffExpiryDays) || 0, encashable: form.encashable };
       return editing
         ? api.patch(`/hr/leave/types/${editing.id}`, payload)
         : api.post('/hr/leave/types', payload);
@@ -54,7 +67,10 @@ function LeaveTypesSection() {
   function openCreate() { setEditing(null); setForm(emptyType); setError(''); setModalOpen(true); }
   function openEdit(t: LeaveType) {
     setEditing(t);
-    setForm({ name: t.name, annualQuota: String(t.annualQuota), isPaid: t.isPaid, color: t.color, carryForward: !!t.carryForward, carryForwardMaxDays: String(t.carryForwardMaxDays ?? 0), carryForwardExpiryMonths: String(t.carryForwardExpiryMonths ?? 0), allowHalfDay: t.allowHalfDay !== false, isUnlimited: !!t.isUnlimited });
+    setForm({ name: t.name, annualQuota: String(t.annualQuota), isPaid: t.isPaid, color: t.color, carryForward: !!t.carryForward, carryForwardMaxDays: String(t.carryForwardMaxDays ?? 0), carryForwardExpiryMonths: String(t.carryForwardExpiryMonths ?? 0), allowHalfDay: t.allowHalfDay !== false, isUnlimited: !!t.isUnlimited,
+      minNoticeDays: String(t.minNoticeDays ?? 0), maxConsecutiveDays: String(t.maxConsecutiveDays ?? 0), allowBackdated: t.allowBackdated !== false, backdatedMaxDays: String(t.backdatedMaxDays ?? 0),
+      documentRequiredAfterDays: String(t.documentRequiredAfterDays ?? 0), sandwichRule: !!t.sandwichRule, accrual: t.accrual ?? 'ANNUAL', prorateFirstYear: !!t.prorateFirstYear,
+      allowedDuringProbation: t.allowedDuringProbation !== false, approvalFlow: t.approvalFlow ?? 'MANAGER', isCompOff: !!t.isCompOff, compOffExpiryDays: String(t.compOffExpiryDays ?? 90), encashable: !!t.encashable });
     setError(''); setModalOpen(true);
   }
   function closeModal() { setModalOpen(false); setEditing(null); }
@@ -83,7 +99,7 @@ function LeaveTypesSection() {
               <div className="flex items-center gap-2 min-w-0">
                 <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: t.color }} />
                 <span className="font-medium text-fg text-sm truncate" title={t.name}>{t.name}</span>
-                <span className="text-xs text-fg-subtle tabular-nums">{t.isUnlimited ? 'Unlimited' : `${t.annualQuota} days/yr`} · {t.isPaid ? 'Paid' : 'Unpaid'}{t.carryForward ? ' · carry-forward' : ''}</span>
+                <span className="text-xs text-fg-subtle tabular-nums">{t.isUnlimited ? 'Unlimited' : `${t.annualQuota} days/yr`} · {t.isPaid ? 'Paid' : 'Unpaid'}{t.carryForward ? ' · carry-forward' : ''}{t.accrual === 'MONTHLY' ? ' · monthly' : ''}{t.isCompOff ? ' · comp-off' : ''}{t.approvalFlow && t.approvalFlow !== 'MANAGER' ? ` · ${FLOW_LABEL[t.approvalFlow]}` : ''}</span>
                 {!t.isActive && <Badge variant="gray">Inactive</Badge>}
               </div>
               <RowActions items={[
@@ -124,6 +140,43 @@ function LeaveTypesSection() {
               <Field label="Carried days expire after (months, 0 = never)"><Input type="number" min={0} max={12} value={form.carryForwardExpiryMonths} onChange={e => setForm(f => ({ ...f, carryForwardExpiryMonths: e.target.value }))} /></Field>
             </div>
           )}
+          <details className="rounded-card border border-line-subtle p-3 group" open={!!editing && (form.approvalFlow !== 'MANAGER' || form.accrual !== 'ANNUAL' || form.minNoticeDays !== '0' || form.maxConsecutiveDays !== '0' || !form.allowBackdated || form.documentRequiredAfterDays !== '0' || form.sandwichRule || form.prorateFirstYear || !form.allowedDuringProbation || form.isCompOff || form.encashable)}>
+            <summary className="text-sm font-medium text-fg cursor-pointer select-none">Policy rules</summary>
+            <div className="space-y-4 mt-3">
+              <Field label="Approval">
+                <Select value={form.approvalFlow} onChange={e => setForm(f => ({ ...f, approvalFlow: e.target.value as typeof f.approvalFlow }))}>
+                  <option value="MANAGER">Reporting manager (one step)</option>
+                  <option value="MANAGER_HR">Reporting manager, then HR</option>
+                  <option value="TWO_LEVEL">Reporting manager, then their manager</option>
+                </Select>
+              </Field>
+              <Field label="Quota is earned" hint="Monthly: 1/12 of the quota each month; only what's earned so far can be used">
+                <Select value={form.accrual} onChange={e => setForm(f => ({ ...f, accrual: e.target.value as 'ANNUAL' | 'MONTHLY' }))}>
+                  <option value="ANNUAL">All at the start of the year</option>
+                  <option value="MONTHLY">Month by month</option>
+                </Select>
+              </Field>
+              <Checkbox label="Pro rata for people joining mid-year" checked={form.prorateFirstYear} onChange={e => setForm(f => ({ ...f, prorateFirstYear: e.target.checked }))} />
+              <Checkbox label="Can be taken during probation" checked={form.allowedDuringProbation} onChange={e => setForm(f => ({ ...f, allowedDuringProbation: e.target.checked }))} />
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Notice needed (days, 0 = none)"><Input type="number" min={0} value={form.minNoticeDays} onChange={e => setForm(f => ({ ...f, minNoticeDays: e.target.value }))} /></Field>
+                <Field label="Longest request (days, 0 = no limit)"><Input type="number" min={0} value={form.maxConsecutiveDays} onChange={e => setForm(f => ({ ...f, maxConsecutiveDays: e.target.value }))} /></Field>
+              </div>
+              <Checkbox label="Can be applied for past dates" checked={form.allowBackdated} onChange={e => setForm(f => ({ ...f, allowBackdated: e.target.checked }))} />
+              {form.allowBackdated && (
+                <Field label="How far back (days, 0 = no limit)"><Input type="number" min={0} value={form.backdatedMaxDays} onChange={e => setForm(f => ({ ...f, backdatedMaxDays: e.target.value }))} /></Field>
+              )}
+              <Field label="Document required for requests longer than (days, 0 = never)" hint="e.g. 2 → a medical certificate is needed from 3 days; approval waits for it">
+                <Input type="number" min={0} value={form.documentRequiredAfterDays} onChange={e => setForm(f => ({ ...f, documentRequiredAfterDays: e.target.value }))} />
+              </Field>
+              <Checkbox label="Sandwich rule: weekly offs and holidays between leave days count as leave" checked={form.sandwichRule} onChange={e => setForm(f => ({ ...f, sandwichRule: e.target.checked }))} />
+              <Checkbox label="Comp-off: credited when someone works a holiday or weekly off" checked={form.isCompOff} onChange={e => setForm(f => ({ ...f, isCompOff: e.target.checked }))} />
+              {form.isCompOff && (
+                <Field label="Comp-off credits lapse after (days, 0 = never)"><Input type="number" min={0} value={form.compOffExpiryDays} onChange={e => setForm(f => ({ ...f, compOffExpiryDays: e.target.value }))} /></Field>
+              )}
+              <Checkbox label="Unused days can be encashed (paid out) by HR" checked={form.encashable} onChange={e => setForm(f => ({ ...f, encashable: e.target.checked }))} />
+            </div>
+          </details>
           <Field label="Color">
             <div className="flex gap-2 flex-wrap">
               {COLOR_SWATCHES.map(c => (
@@ -248,7 +301,6 @@ function FaceVerificationSection() {
     <Card>
       <CardHeader
         title="Check-in / check-out verification"
-        icon={<ScanFace size={14} />}
         subtitle="Choose which signals each action needs — location, office network, face — and whether they must all pass (AND) or any one is enough (OR)."
       />
       <div className="mt-4 space-y-4">
@@ -304,7 +356,7 @@ function FaceVerificationSection() {
           </div>
         )}
         {policy?.faceVerificationRequired && (
-          <p className="text-[12px] text-fg-muted">Face verification: employees enrol once from the Attendance page (3 webcam samples). Only a numeric face signature is stored — not photos. Replacing an enrolled face is an approval workflow: the employee requests it and a Super Admin approves or rejects it, and their current Face ID keeps working until then.</p>
+          <p className="text-[12px] text-fg-muted">Face verification: employees enrol once from the Attendance page (3 webcam samples). Only a numeric face signature is stored — not photos. Replacing an enrolled face is an approval workflow: the employee requests it and HR or an admin approves or rejects it (never their own), and their current Face ID keeps working until then.</p>
         )}
         {policy?.faceVerificationRequired && (
           <>
@@ -391,7 +443,7 @@ export default function HRSettingsPage() {
           />
         }
       />
-      <PageBody width="full" className="max-w-6xl mx-auto">
+      <PageBody width="full" className="max-w-4xl mx-auto">
         <section id="hr-settings-locations" className="scroll-mt-48"><OfficeLocationsSection /></section>
         <section id="hr-settings-policies" className="scroll-mt-48"><PolicyGroupsSection /></section>
         <section id="hr-settings-holidays" className="scroll-mt-48"><HolidaysSection /></section>

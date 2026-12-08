@@ -18,7 +18,8 @@ export function formatCurrency(value: number | string | null | undefined, curren
   const n = Number(value ?? 0);
   const safe = Number.isFinite(n) ? n : 0;
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 2 }).format(safe);
+    // Rupees use Indian digit grouping (₹6,84,000.00), whatever the browser's language.
+    return new Intl.NumberFormat(currency === 'INR' ? 'en-IN' : undefined, { style: 'currency', currency, maximumFractionDigits: 2 }).format(safe);
   } catch {
     // An org setting that somehow isn't a currency Intl recognizes
     // shouldn't take the whole page down — fall back to a plain number

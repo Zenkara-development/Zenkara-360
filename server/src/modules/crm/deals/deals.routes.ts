@@ -9,7 +9,7 @@ dealsRouter.use(authenticate);
 dealsRouter.get('/',              requireRole(...CRM_STAFF),    c.list);
 dealsRouter.post('/',             requireRole(...CRM_STAFF),    c.create);
 dealsRouter.get('/pipeline',      requireRole(...CRM_STAFF),    c.pipeline);
-dealsRouter.get('/reports',       requireRole(...CRM_MANAGERS), c.reports);
+dealsRouter.get('/reports',       requireRole(...CRM_STAFF),    c.reports); // scoped per person in the controller
 dealsRouter.get('/:id',           requireRole(...CRM_STAFF),    c.getOne);
 dealsRouter.patch('/:id',         requireRole(...CRM_STAFF),    c.update);
 dealsRouter.patch('/:id/stage',   requireRole(...CRM_STAFF),    c.moveStage);

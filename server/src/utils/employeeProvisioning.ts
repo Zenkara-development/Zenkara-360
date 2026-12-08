@@ -130,6 +130,27 @@ export async function ensureEmployeeForUser(
     });
     if (existing) return existing.id;
 
+    // HR usually adds the person first (People → Add person → invite, or
+    // Give a login → invite): that record has the manager, department and
+    // joining date but no login yet, and carries the invited address as its
+    // work email. Link the new login to it instead of creating a blank
+    // duplicate with a new employee code.
+    if (user.email) {
+      const waiting = await prisma.employee.findFirst({
+        where: {
+          orgId: user.orgId, userId: null,
+          workEmail: { equals: user.email, mode: 'insensitive' },
+          employmentStatus: { not: 'EXITED' },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      });
+      if (waiting) {
+        await prisma.employee.update({ where: { id: waiting.id }, data: { userId: user.id } });
+        return waiting.id;
+      }
+    }
+
     const { firstName, lastName } = splitName(user.name);
     const departmentId = await resolveDepartmentId(user.orgId, user.department);
 

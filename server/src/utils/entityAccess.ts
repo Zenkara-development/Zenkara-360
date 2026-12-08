@@ -36,3 +36,31 @@ export async function assertEntityInOrg(entityType: string, entityId: string, or
   const record = model && await model.findFirst({ where: { id: entityId, orgId }, select: { id: true } });
   if (!record) throw new AppError(404, 'Not found');
 }
+
+/** Foreign keys a client may send in a create/update body, and the model each points at. */
+const REF_MODEL: Record<string, { model: { findFirst: (args: any) => Promise<any> }; label: string }> = {
+  contactId: { model: prisma.contact, label: 'Contact' },
+  accountId: { model: prisma.account, label: 'Account' },
+  dealId: { model: prisma.deal, label: 'Deal' },
+  leadId: { model: prisma.lead, label: 'Lead' },
+  ticketId: { model: prisma.ticket, label: 'Ticket' },
+  assignedTo: { model: prisma.user, label: 'Assignee' },
+};
+
+/**
+ * Rejects any foreign-key id in a request body that belongs to another org.
+ * Without this, e.g. POST /crm/leads { contactId: <org B's contact> } linked
+ * the lead to org B's contact — leaking its name/email back through the lead
+ * and letting a later lead update overwrite it. Null/undefined values (unset
+ * or cleared links) are fine and skipped.
+ */
+export async function assertRefsInOrg(orgId: string, body: Record<string, unknown>, keys: (keyof typeof REF_MODEL)[]): Promise<void> {
+  for (const key of keys) {
+    const id = body[key];
+    if (id === undefined || id === null || id === '') continue;
+    if (typeof id !== 'string') throw new AppError(400, `${key} must be a string`);
+    const { model, label } = REF_MODEL[key];
+    const found = await model.findFirst({ where: { id, orgId }, select: { id: true } });
+    if (!found) throw new AppError(400, `${label} not found in your organization`);
+  }
+}

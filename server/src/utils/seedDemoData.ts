@@ -732,40 +732,14 @@ function domainFor(slug: string): string {
   return slug === DEFAULT_VERTICAL ? 'crmitdesk.com' : `${slug}.demo`;
 }
 
-// Optional overrides from server/.env so a real deployment never ships the
-// published logins above. Order matches seedEmailsFor(): Super Admin, CRM
-// Manager, Sales Rep, IT Manager, IT Agent. Read on every call, not at
-// import — index.ts runs dotenv.config() only after its imports.
-const SEED_EMAIL_VARS = ['SEED_ADMIN_EMAIL', 'SEED_CRM_EMAIL', 'SEED_SALES_EMAIL', 'SEED_ITMANAGER_EMAIL', 'SEED_ITAGENT_EMAIL'] as const;
-const DEFAULT_SEED_LOCALS = ['admin', 'crm', 'sales', 'itmanager', 'itagent'];
-
-/**
- * A configured email for another vertical: emails are unique, so the vertical
- * goes into a plus-tag — you@x.com → you+meridian-health@x.com, you+crm@x.com
- * → you+crm-meridian-health@x.com. Gmail and most providers deliver plus
- * addresses to the same inbox.
- */
-function tagForVertical(email: string, slug: string): string {
-  if (slug === DEFAULT_VERTICAL) return email;
-  const [local, domain] = email.split('@');
-  return local.includes('+') ? `${local}-${slug}@${domain}` : `${local}+${slug}@${domain}`;
-}
-
 function seedEmailsFor(slug: string): string[] {
-  return SEED_EMAIL_VARS.map((key, i) => {
-    const configured = process.env[key]?.trim().toLowerCase();
-    return configured ? tagForVertical(configured, slug) : `${DEFAULT_SEED_LOCALS[i]}@${domainFor(slug)}`;
-  });
-}
-
-/** Password for every seeded login — SEED_PASSWORD from server/.env, else the published demo default. */
-function seedPassword(): string {
-  return process.env.SEED_PASSWORD || 'Admin@123';
+  const domain = domainFor(slug);
+  return [`admin@${domain}`, `crm@${domain}`, `sales@${domain}`, `itmanager@${domain}`, `itagent@${domain}`];
 }
 
 /** The email the "Try Demo" button logs in as for a given vertical — Super Admin so nothing looks locked during a walkthrough. */
 export function loginEmailFor(slug: string): string {
-  return seedEmailsFor(slug)[0];
+  return `admin@${domainFor(slug)}`;
 }
 
 // ─── Generator ──────────────────────────────────────────────────────────────
@@ -908,16 +882,15 @@ async function buildOrg(preset: VerticalPreset) {
 
   const org = await prisma.organization.create({ data: { name: preset.orgName, slug: preset.slug, currency: preset.currency ?? 'USD', timezone: preset.timezone ?? 'UTC' } });
 
-  const passwordHash = await hash(seedPassword());
   const [admin, crmMgr, salesRep, itMgr, itAgent] = await Promise.all([
-    prisma.user.create({ data: { orgId: org.id, name: 'Alex Admin', email: seedEmails[0], passwordHash, role: UserRole.SUPER_ADMIN, department: 'Operations' } }),
+    prisma.user.create({ data: { orgId: org.id, name: 'Alex Admin', email: seedEmails[0], passwordHash: await hash('Admin@123'), role: UserRole.SUPER_ADMIN, department: 'Operations' } }),
     // 'Carla Chen' (not a made-up name) — tests/e2e/role-login.spec.ts,
     // rbac.spec.ts and rbac-ui.spec.ts all assert this exact display name for
     // the CRM_MANAGER seed user.
-    prisma.user.create({ data: { orgId: org.id, name: 'Carla Chen', email: seedEmails[1], passwordHash, role: UserRole.CRM_MANAGER, department: 'Sales' } }),
-    prisma.user.create({ data: { orgId: org.id, name: 'Sam Sales', email: seedEmails[2], passwordHash, role: UserRole.SALES_REP, department: 'Sales' } }),
-    prisma.user.create({ data: { orgId: org.id, name: 'Ivy IT', email: seedEmails[3], passwordHash, role: UserRole.IT_MANAGER, department: 'IT' } }),
-    prisma.user.create({ data: { orgId: org.id, name: 'Dave Desk', email: seedEmails[4], passwordHash, role: UserRole.IT_AGENT, department: 'IT' } }),
+    prisma.user.create({ data: { orgId: org.id, name: 'Carla Chen', email: seedEmails[1], passwordHash: await hash('Admin@123'), role: UserRole.CRM_MANAGER, department: 'Sales' } }),
+    prisma.user.create({ data: { orgId: org.id, name: 'Sam Sales', email: seedEmails[2], passwordHash: await hash('Admin@123'), role: UserRole.SALES_REP, department: 'Sales' } }),
+    prisma.user.create({ data: { orgId: org.id, name: 'Ivy IT', email: seedEmails[3], passwordHash: await hash('Admin@123'), role: UserRole.IT_MANAGER, department: 'IT' } }),
+    prisma.user.create({ data: { orgId: org.id, name: 'Dave Desk', email: seedEmails[4], passwordHash: await hash('Admin@123'), role: UserRole.IT_AGENT, department: 'IT' } }),
   ]);
 
   // ── People platform ────────────────────────────────────────────────────────
@@ -1129,7 +1102,7 @@ async function buildOrg(preset: VerticalPreset) {
     console.error(`[seed] ${preset.slug}: AI showcase layer skipped — ${(err as Error).message}`);
   }
 
-  console.log(`[seed] ${preset.orgName} (${preset.slug}) seeded — login as ${loginEmailFor(preset.slug)}${process.env.SEED_PASSWORD ? ' (SEED_PASSWORD)' : ' / Admin@123'}`);
+  console.log(`[seed] ${preset.orgName} (${preset.slug}) seeded — login as ${loginEmailFor(preset.slug)} / Admin@123`);
   return org;
 }
 
@@ -1517,6 +1490,5 @@ export async function seedMissingDemoOrgs(): Promise<{ created: string[]; alread
 
 // ─── Back-compat exports (previous single-vertical API) ───────────────────────
 export const DEMO_ORG_SLUG = DEFAULT_VERTICAL;
-/** Functions, not constants: SEED_* / DEMO_LOGIN_EMAIL come from .env, loaded after import. */
-export const demoSeedEmails = () => seedEmailsFor(DEFAULT_VERTICAL);
-export const demoLoginEmail = () => process.env.DEMO_LOGIN_EMAIL || loginEmailFor(DEFAULT_VERTICAL);
+export const DEMO_SEED_EMAILS = seedEmailsFor(DEFAULT_VERTICAL);
+export const DEMO_LOGIN_EMAIL = process.env.DEMO_LOGIN_EMAIL || loginEmailFor(DEFAULT_VERTICAL);

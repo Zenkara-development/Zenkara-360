@@ -552,7 +552,7 @@ export function DealsPage() {
      read the reports, so the reports query and its tab are gated separately
      rather than taking the whole page away from them. */
   const canReadCrm = can.readCrm(role);
-  const canReadReports = can.readCrmReports(role);
+  const canReadReports = can.readDealSummary(role);
   const [modal, setModal] = useState(false);
   const [selectedDealId, setSelectedDealId] = useState<string | null>(null);
   const [selectedDealTitle, setSelectedDealTitle] = useState('');

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import {
-  register, login, demoLogin, refreshToken, logout, me, updateMe, changePassword,
+  register, login, demoLogin, refreshToken, logout, me, myProducts, updateMe, changePassword,
   acceptInvite, inviteInfo, orgSignupInfo, approveOrgSignup,
   forgotPassword, resetPassword,
   googleLogin, googleStatus, linkGoogleAccount, unlinkGoogleAccount,
@@ -37,5 +37,6 @@ authRouter.delete('/google/link', authenticate, unlinkGoogleAccount);
 authRouter.get('/entra/:slug/login', entraLoginRedirect);
 authRouter.get('/entra/callback', entraCallback);
 authRouter.get('/me', authenticate, me);
+authRouter.get('/products', authenticate, myProducts);
 authRouter.put('/me', authenticate, updateMe);
 authRouter.put('/me/password', authenticate, changePassword);

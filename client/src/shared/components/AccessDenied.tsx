@@ -15,3 +15,19 @@ export function AccessDenied() {
     </div>
   );
 }
+
+/** Shown on a page whose product the platform admin has switched off for this org. */
+export function ProductDisabled({ product }: { product: string }) {
+  return (
+    <div className="flex flex-col items-center justify-center text-center px-6 py-20 sm:py-28">
+      <ShieldAlert className="w-10 h-10 text-amber-500 dark:text-amber-400 mb-3" />
+      <h2 className="text-lg font-semibold text-fg">{product} isn't switched on</h2>
+      <p className="text-sm text-fg-muted mt-1 max-w-sm">
+        Your organization doesn't have {product} enabled. Contact the platform administrator if you need it.
+      </p>
+      <Link to="/dashboard" className="mt-5 text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300">
+        Back to Dashboard
+      </Link>
+    </div>
+  );
+}

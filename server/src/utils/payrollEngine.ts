@@ -168,8 +168,11 @@ function statutoryAmount(c: ComponentDef, vars: Record<string, number>, ctx: Emp
       const amt = r2(Number(slab?.amount ?? 0) * (vars.PERIOD_FRACTION || 1));
       return { amount: amt, basis: `slab${ctx.state ? ` (${ctx.state})` : ''}` };
     }
-    case 'TDS':
-      return { amount: r2(Number(c.amount ?? 0)), basis: 'as entered' };
+    case 'TDS': {
+      // Entered per month, like every other amount.
+      const f = vars.PERIOD_FRACTION || 1;
+      return { amount: r2(Number(c.amount ?? 0) * f), basis: f === 1 ? 'as entered' : `monthly amount × ${f.toFixed(3)}` };
+    }
     default:
       return { amount: 0, basis: 'unknown statutory preset' };
   }
@@ -213,6 +216,23 @@ export function computePayslip(
     CTC: ctcAnnual ?? 0, CTC_MONTHLY: (ctcAnnual ?? 0) / 12, GROSS_EARNINGS: 0, GROSS_EARNINGS_UNPRORATED: 0, TOTAL_DEDUCTIONS: 0, BASIC: 0,
   };
   const unprorated: Record<string, number> = {};
+  // Share of the month actually earned (paid days / working days). Only used
+  // for statutory deductions when LOP is a separate line (see above).
+  const earnedFactor = period.workingDays > 0 ? Math.min(1, Math.max(0, period.paidDays / period.workingDays)) : 1;
+  /** vars with every prorated earning (and gross) scaled down to what was earned. */
+  const earnedVars = (): Record<string, number> => {
+    const out = { ...vars };
+    let gross = 0;
+    for (const l of lines) {
+      if (l.category !== 'EARNING') continue;
+      const comp = byCode.get(l.code);
+      const earned = comp?.prorate ? r2(l.amount * earnedFactor) : l.amount;
+      out[l.code] = earned;
+      gross += earned;
+    }
+    out.GROSS_EARNINGS = r2(gross);
+    return out;
+  };
 
   // Dependency order: a component may reference others by code; GROSS_/TOTAL_ vars come after their group.
   const byCode = new Map(active.map(c => [c.code, c]));
@@ -240,9 +260,18 @@ export function computePayslip(
     }
     let raw = 0, basis = '';
     if (c.statutory) {
-      const s = statutoryAmount(c, vars, ctx); raw = s.amount; basis = s.basis;
+      // With LOP shown as a deduction line, earnings above are the full-month
+      // figures. PF, ESI and PT are due on what was actually earned, so they
+      // see the prorated (after-LOP) Basic and gross instead.
+      const s = statutoryAmount(c, lopAsDeduction && earnedFactor < 1 ? earnedVars() : vars, ctx);
+      raw = s.amount; basis = s.basis + (lopAsDeduction && earnedFactor < 1 ? ` (after ${period.lopDays} LOP day${period.lopDays === 1 ? '' : 's'})` : '');
     } else if (c.calcType === 'FIXED') {
-      raw = Number(c.amount ?? 0); basis = 'fixed';
+      // Salary amounts are monthly figures (the salary form and CTC split work
+      // per month). A weekly / bi-weekly / custom period pays its share of the
+      // month; before, it paid the whole monthly amount every period.
+      const f = vars.PERIOD_FRACTION || 1;
+      raw = Number(c.amount ?? 0) * f;
+      basis = f === 1 ? 'fixed' : `monthly ${Number(c.amount ?? 0)} × ${period.daysInPeriod}/30.44 days`;
     } else if (c.calcType === 'PERCENT') {
       const baseCode = c.percentOf || 'BASIC';
       const baseVal = baseCode === 'GROSS_EARNINGS' ? vars.GROSS_EARNINGS : (baseCode === 'BASIC' && unprorated.BASIC !== undefined ? unprorated.BASIC : vars[baseCode] ?? 0);

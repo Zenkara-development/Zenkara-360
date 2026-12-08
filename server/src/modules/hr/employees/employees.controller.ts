@@ -1,12 +1,15 @@
 import { Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../utils/prisma';
+import { assertDesignationChange } from '../../../utils/designationLadder';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { AppError } from '../../../middleware/errorHandler';
 import { parsePagination, paginate } from '../../../utils/pagination';
 import { logAction } from '../../../utils/auditLog';
 import { encryptSecret, decryptSecretOrPlain } from '../../../utils/crypto';
 import { purgeEntityChildren } from '../../../utils/entityCleanup';
+import { assertCanManageUser } from '../../../utils/roleRank';
+import { assertEmployeeRefsInOrg, normaliseStatutory, jobChanges, applyLeaverSideEffects } from '../../../utils/employeeLifecycle';
 import {
   getPermCtx,
   assertCan,
@@ -94,6 +97,8 @@ const ExitSchema = z.object({
   exitType: z.enum(['RESIGNATION', 'TERMINATION', 'RETIREMENT', 'END_OF_CONTRACT', 'ABSCONDED']),
   exitReason: z.string().optional().nullable(),
   isRehireEligible: z.boolean().optional(),
+  /** Who their direct reports move to. Required when they have any. */
+  reassignReportsTo: z.string().optional().nullable(),
 });
 
 const listInclude = {
@@ -279,8 +284,11 @@ export async function orgChart(req: AuthRequest, res: Response, next: NextFuncti
 export async function directReports(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const ctx = await getPermCtx(req.user!);
+    assertCan(ctx, 'hr.employee.read');
+    // Same rule as the employee list: you only see the reports you could
+    // already see one by one (HR everyone, a manager their own reporting line).
     const rows = await prisma.employee.findMany({
-      where: { orgId: req.user!.orgId, managerId: req.params.id },
+      where: { AND: [{ orgId: req.user!.orgId, managerId: req.params.id }, scopedWhere(ctx, 'employee', 'hr.employee.read')] },
       include: listInclude,
       orderBy: { displayName: 'asc' },
     });
@@ -362,7 +370,10 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
 
     const orgId = req.user!.orgId;
     const input = CreateSchema.parse(req.body);
-    const data = stripUnwritableFields(ctx, 'employee', input);
+    const data = normaliseStatutory(stripUnwritableFields(ctx, 'employee', input));
+    await assertDesignationChange(req, { designation: data.designation, managerId: data.managerId });
+    await assertEmployeeRefsInOrg(orgId, data);
+    if (data.probationEndDate && data.probationEndDate < input.joiningDate) throw new AppError(400, 'Probation must end after the joining date');
 
     if (data.userId) {
       const linked = await prisma.employee.findUnique({ where: { userId: data.userId } });
@@ -385,6 +396,8 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
         dateOfBirth: toDate(data.dateOfBirth),
         probationEndDate: toDate(data.probationEndDate),
         confirmationDate: toDate(data.confirmationDate),
+        // A probation end date means they start on probation unless told otherwise.
+        employmentStatus: data.employmentStatus ?? (data.probationEndDate ? 'PROBATION' : 'ACTIVE'),
         userId: data.userId ?? null,
       },
       include: listInclude,
@@ -412,7 +425,21 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
     }
 
     const input = UpdateSchema.parse(req.body);
-    const data = stripUnwritableFields(ctx, 'employee', input);
+    const data = normaliseStatutory(stripUnwritableFields(ctx, 'employee', input));
+    // Leaving goes through Record exit, so the dates, login and reports are handled.
+    if (data.employmentStatus === 'EXITED' && existing.employmentStatus !== 'EXITED') {
+      throw new AppError(400, 'Use "Record exit" to mark someone as having left');
+    }
+    await assertEmployeeRefsInOrg(orgId, data, existing.id);
+    const joining = input.joiningDate ?? existing.joiningDate.toISOString().slice(0, 10);
+    const probationEnd = data.probationEndDate !== undefined ? data.probationEndDate : existing.probationEndDate?.toISOString().slice(0, 10);
+    if (probationEnd && probationEnd < joining) throw new AppError(400, 'Probation must end after the joining date');
+
+    await assertDesignationChange(
+      req,
+      { designation: data.designation, managerId: data.managerId },
+      { id: existing.id, designation: existing.designation, managerId: existing.managerId, userId: existing.userId },
+    );
 
     // A cycle in the reporting line would make resolveReports() and the org
     // chart both wrong, so reject it at the edge rather than defending against
@@ -449,8 +476,22 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
       include: listInclude,
     });
 
-    logAction(req.user!.id, 'UPDATE', 'EMPLOYEE', employee.id, { fields: Object.keys(data) });
+    // Job changes (transfer, promotion, new manager…) are logged with their
+    // before/after values: that's what the profile's History tab shows.
+    const changes = jobChanges(existing, data);
+    logAction(req.user!.id, 'UPDATE', 'EMPLOYEE', employee.id, {
+      fields: Object.keys(data),
+      ...(Object.keys(changes).length ? { action: 'JOB_CHANGE', changes } : {}),
+    });
     if (existing.userId) invalidatePermCtx(existing.userId);
+    // A new manager gains a report and the old one loses one — both views change.
+    if ('managerId' in changes) {
+      const mgrs = await prisma.employee.findMany({
+        where: { id: { in: [existing.managerId, data.managerId].filter((v): v is string => !!v) } },
+        select: { userId: true },
+      });
+      for (const m of mgrs) if (m.userId) invalidatePermCtx(m.userId);
+    }
 
     res.json(redact(ctx, 'employee', decryptSensitive(employee)));
   } catch (err) {
@@ -476,27 +517,59 @@ export async function recordExit(req: AuthRequest, res: Response, next: NextFunc
     const existing = await prisma.employee.findFirst({ where: { id: req.params.id, orgId } });
     if (!existing) throw new AppError(404, 'Employee not found');
 
+    if (existing.employmentStatus === 'EXITED') throw new AppError(400, 'This person has already left');
+    if (existing.userId) await assertCanManageUser(req.user!.id, existing.userId);
+    if (existing.userId === req.user!.id) throw new AppError(403, "You can't record your own exit — ask another HR person or an admin");
+
     const input = ExitSchema.parse(req.body);
     const lastWorkingDate = new Date(input.lastWorkingDate);
-    const hasLeft = lastWorkingDate <= new Date();
+    const joined = existing.joiningDate.toISOString().slice(0, 10);
+    if (input.lastWorkingDate < joined) throw new AppError(400, 'The last working day is before their joining date');
+    if (input.resignationDate && input.lastWorkingDate < input.resignationDate) throw new AppError(400, 'The last working day is before the resignation date');
 
-    const employee = await prisma.employee.update({
-      where: { id: existing.id },
-      data: {
-        resignationDate: toDate(input.resignationDate),
-        lastWorkingDate,
-        exitType: input.exitType,
-        exitReason: input.exitReason ?? null,
-        isRehireEligible: input.isRehireEligible ?? null,
-        employmentStatus: hasLeft ? 'EXITED' : 'NOTICE_PERIOD',
-      },
-      include: listInclude,
+    // Their reports need a new manager, or leave approvals and team views
+    // would keep routing to someone who has gone.
+    const reportCount = await prisma.employee.count({ where: { orgId, managerId: existing.id, employmentStatus: { not: 'EXITED' } } });
+    if (reportCount > 0) {
+      if (!input.reassignReportsTo) throw new AppError(400, `${existing.displayName} has ${reportCount} direct report${reportCount === 1 ? '' : 's'} — choose who they will report to`);
+      if (input.reassignReportsTo === existing.id) throw new AppError(400, 'Choose someone other than the person leaving');
+      await assertEmployeeRefsInOrg(orgId, { managerId: input.reassignReportsTo });
+    }
+
+    // "Has left" = last working day before today; on the day itself they are still working.
+    const hasLeft = input.lastWorkingDate < new Date().toISOString().slice(0, 10);
+
+    const employee = await prisma.$transaction(async tx => {
+      if (reportCount > 0) {
+        await tx.employee.updateMany({ where: { orgId, managerId: existing.id, employmentStatus: { not: 'EXITED' } }, data: { managerId: input.reassignReportsTo! } });
+      }
+      return tx.employee.update({
+        where: { id: existing.id },
+        data: {
+          resignationDate: toDate(input.resignationDate) ?? null,
+          lastWorkingDate,
+          exitType: input.exitType,
+          exitReason: input.exitReason ?? null,
+          isRehireEligible: input.isRehireEligible ?? null,
+          employmentStatus: hasLeft ? 'EXITED' : 'NOTICE_PERIOD',
+        },
+        include: listInclude,
+      });
     });
+    // Login, department-head and team-lead posts end when they have actually
+    // left; for a future date the daily job does it (utils/employeeLifecycle.ts).
+    if (hasLeft) await applyLeaverSideEffects(existing);
+    if (reportCount > 0) {
+      const newMgr = await prisma.employee.findUnique({ where: { id: input.reassignReportsTo! }, select: { userId: true } });
+      if (newMgr?.userId) invalidatePermCtx(newMgr.userId);
+      if (existing.userId) invalidatePermCtx(existing.userId);
+    }
 
     logAction(req.user!.id, 'UPDATE', 'EMPLOYEE', employee.id, {
       action: 'EXIT',
       exitType: input.exitType,
       lastWorkingDate: input.lastWorkingDate,
+      ...(reportCount > 0 ? { reportsMovedTo: input.reassignReportsTo, reportCount } : {}),
     });
 
     res.json(redact(ctx, 'employee', decryptSensitive(employee)));
@@ -513,6 +586,11 @@ export async function remove(req: AuthRequest, res: Response, next: NextFunction
     const orgId = req.user!.orgId;
     const existing = await prisma.employee.findFirst({ where: { id: req.params.id, orgId } });
     if (!existing) throw new AppError(404, 'Employee not found');
+
+    if (existing.userId) {
+      await assertCanManageUser(req.user!.id, existing.userId);
+      throw new AppError(400, 'This person has a login. Record an exit instead (it keeps their history), or revoke the login first.');
+    }
 
     const reports = await prisma.employee.count({ where: { orgId, managerId: existing.id } });
     if (reports > 0) {
@@ -531,6 +609,110 @@ export async function remove(req: AuthRequest, res: Response, next: NextFunction
   } catch (err) {
     next(err);
   }
+}
+
+/** POST /hr/employees/:id/confirm — ends probation: status ACTIVE, confirmation date set. */
+export async function confirmEmployee(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const ctx = await getPermCtx(req.user!);
+    assertCan(ctx, 'hr.employee.update');
+    const orgId = req.user!.orgId;
+    const existing = await prisma.employee.findFirst({ where: { id: req.params.id, orgId } });
+    if (!existing) throw new AppError(404, 'Employee not found');
+    if (!canAccessRecord(ctx, 'employee', 'hr.employee.update', existing)) throw new AppError(403, 'Insufficient permissions');
+    if (existing.employmentStatus !== 'PROBATION') throw new AppError(400, 'Only someone on probation can be confirmed');
+    if (existing.userId === req.user!.id) throw new AppError(403, "You can't confirm yourself");
+    const { confirmationDate } = z.object({ confirmationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(req.body ?? {});
+    const date = confirmationDate ?? new Date().toISOString().slice(0, 10);
+    if (date < existing.joiningDate.toISOString().slice(0, 10)) throw new AppError(400, 'Confirmation must be after the joining date');
+    const employee = await prisma.employee.update({
+      where: { id: existing.id },
+      data: { employmentStatus: 'ACTIVE', confirmationDate: new Date(date) },
+      include: listInclude,
+    });
+    logAction(req.user!.id, 'UPDATE', 'EMPLOYEE', employee.id, { action: 'CONFIRMED', confirmationDate: date, changes: { employmentStatus: { from: 'PROBATION', to: 'ACTIVE' } } });
+    res.json(redact(ctx, 'employee', decryptSensitive(employee)));
+  } catch (err) { next(err); }
+}
+
+/** POST /hr/employees/:id/withdraw-exit — cancels an exit while they are still serving notice. */
+export async function withdrawExit(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const ctx = await getPermCtx(req.user!);
+    assertCan(ctx, 'hr.employee.update');
+    const orgId = req.user!.orgId;
+    const existing = await prisma.employee.findFirst({ where: { id: req.params.id, orgId } });
+    if (!existing) throw new AppError(404, 'Employee not found');
+    if (existing.employmentStatus !== 'NOTICE_PERIOD') throw new AppError(400, 'Only an exit still in its notice period can be withdrawn');
+    if (existing.userId) await assertCanManageUser(req.user!.id, existing.userId);
+    const onProbation = !existing.confirmationDate && !!existing.probationEndDate && existing.probationEndDate > new Date();
+    const employee = await prisma.employee.update({
+      where: { id: existing.id },
+      data: { employmentStatus: onProbation ? 'PROBATION' : 'ACTIVE', resignationDate: null, lastWorkingDate: null, exitType: null, exitReason: null, isRehireEligible: null },
+      include: listInclude,
+    });
+    logAction(req.user!.id, 'UPDATE', 'EMPLOYEE', employee.id, { action: 'EXIT_WITHDRAWN' });
+    res.json(redact(ctx, 'employee', decryptSensitive(employee)));
+  } catch (err) { next(err); }
+}
+
+const HISTORY_LABEL: Record<string, string> = {
+  designation: 'Designation', departmentId: 'Department', locationId: 'Location', managerId: 'Reports to',
+  dottedLineManagerId: 'Dotted-line manager', employmentType: 'Employment type', employmentStatus: 'Status',
+  workMode: 'Work mode', costCenter: 'Cost centre',
+};
+
+/**
+ * GET /hr/employees/:id/history — job changes, confirmation and exit events,
+ * newest first, with ids turned into names. Built from the audit log.
+ */
+export async function history(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const ctx = await getPermCtx(req.user!);
+    assertCan(ctx, 'hr.employee.read');
+    const orgId = req.user!.orgId;
+    const existing = await prisma.employee.findFirst({ where: { id: req.params.id, orgId } });
+    if (!existing) throw new AppError(404, 'Employee not found');
+    if (!canAccessRecord(ctx, 'employee', 'hr.employee.read', existing)) throw new AppError(403, 'Insufficient permissions');
+
+    const logs = await prisma.auditLog.findMany({
+      where: { entityType: 'EMPLOYEE', entityId: existing.id },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+      include: { user: { select: { name: true } } },
+    });
+    const ids = { emp: new Set<string>(), dept: new Set<string>(), loc: new Set<string>() };
+    const events = logs.flatMap(l => {
+      const c = (l.changes ?? {}) as Record<string, any>;
+      const action = c.action as string | undefined;
+      if (l.action === 'CREATE') return [{ at: l.createdAt, by: l.user?.name ?? null, kind: 'CREATED', changes: [] as any[] }];
+      if (!action || !['JOB_CHANGE', 'CONFIRMED', 'EXIT', 'EXIT_WITHDRAWN', 'EXIT_COMPLETED', 'ASSIGN_ROLE', 'REVOKE_LOGIN'].includes(action)) return [];
+      const changes = Object.entries((c.changes ?? {}) as Record<string, { from: unknown; to: unknown }>).map(([field, v]) => {
+        for (const x of [v.from, v.to]) if (typeof x === 'string') {
+          if (field === 'managerId' || field === 'dottedLineManagerId') ids.emp.add(x);
+          if (field === 'departmentId') ids.dept.add(x);
+          if (field === 'locationId') ids.loc.add(x);
+        }
+        return { field, label: HISTORY_LABEL[field] ?? field, from: v.from ?? null, to: v.to ?? null };
+      });
+      if (action === 'EXIT' && c.reportsMovedTo) ids.emp.add(c.reportsMovedTo);
+      return [{ at: l.createdAt, by: l.user?.name ?? (c.automatic ? 'System' : null), kind: action, changes, detail: { exitType: c.exitType, lastWorkingDate: c.lastWorkingDate, confirmationDate: c.confirmationDate, reportsMovedTo: c.reportsMovedTo, reportCount: c.reportCount } }];
+    });
+    const [emps, depts, locs] = await Promise.all([
+      prisma.employee.findMany({ where: { orgId, id: { in: [...ids.emp] } }, select: { id: true, displayName: true } }),
+      prisma.department.findMany({ where: { orgId, id: { in: [...ids.dept] } }, select: { id: true, name: true } }),
+      prisma.location.findMany({ where: { orgId, id: { in: [...ids.loc] } }, select: { id: true, name: true } }),
+    ]);
+    const names = new Map<string, string>([...emps.map(e => [e.id, e.displayName] as [string, string]), ...depts.map(d => [d.id, d.name] as [string, string]), ...locs.map(l => [l.id, l.name] as [string, string])]);
+    const named = (v: unknown) => (typeof v === 'string' ? names.get(v) ?? v : v);
+    res.json({
+      data: events.map(e => ({
+        ...e,
+        changes: e.changes.map((ch: any) => ({ ...ch, from: named(ch.from), to: named(ch.to) })),
+        ...((e as any).detail?.reportsMovedTo ? { detail: { ...(e as any).detail, reportsMovedTo: named((e as any).detail.reportsMovedTo) } } : {}),
+      })),
+    });
+  } catch (err) { next(err); }
 }
 
 // ─── Sub-resources ────────────────────────────────────────────────────────────

@@ -26,6 +26,8 @@
  */
 
 import type { PayslipDoc } from './payslipRender';
+import { drawLogo } from './payslipLogo';
+import { sectionsHtml, sectionsCss, drawSectionsPdf, type ExtraPosition } from './payslipExtras';
 
 // ─── Palette ─────────────────────────────────────────────────────────────────
 
@@ -108,7 +110,9 @@ export function renderStandardPayslipHtml(doc: PayslipDoc, opts: { embed?: boole
     F.statutoryIds && row('UAN', doc.employee.uan),
     F.statutoryIds && row('ESI No.', doc.employee.esi),
     F.ctc && doc.totals.ctcAnnual != null && row('Annual CTC', fm(doc.totals.ctcAnnual)),
+    ...doc.extraFields.map(x => row(x.label, x.value)),
   ].filter(Boolean).join('');
+  const xs = (pos: ExtraPosition) => sectionsHtml(doc.extraSections, pos);
 
   const paid = doc.payslip.status === 'PAID';
   const statusText = paid
@@ -152,7 +156,8 @@ export function renderStandardPayslipHtml(doc: PayslipDoc, opts: { embed?: boole
     .ps{font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:1.45;color:${NAVY};background:#fff;max-width:760px;margin:0 auto}
     .ps *{box-sizing:border-box}
     .hd{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;padding:26px 32px 16px}
-    .hd .hdl{font-size:21px;font-weight:700;color:${NAVY};letter-spacing:-.01em}
+    .hd .hdl{font-size:21px;font-weight:700;color:${NAVY};letter-spacing:-.01em;display:flex;align-items:center;gap:12px}
+    .hd .hdl .logo{max-height:44px;max-width:120px;object-fit:contain}
     .hd .hdr{text-align:right}
     .hd .t{font-size:21px;font-weight:800;color:${BLUE};letter-spacing:.05em}
     .hd .p{font-size:12px;color:${NAVY};margin-top:2px}
@@ -208,11 +213,13 @@ export function renderStandardPayslipHtml(doc: PayslipDoc, opts: { embed?: boole
       table.lines{width:100%}
       .net .vsep{display:none}
     }
-    @media print{.ps{max-width:none} @page{margin:12mm} body{background:#fff}}`;
+    @media print{.ps{max-width:none} @page{margin:12mm} body{background:#fff}}
+    ${sectionsCss({ title: BLUE, border: HAIRLINE_2, label: SLATE, value: INK, fontSize: 12, pad: '18px 32px 0' })}
+    @media (max-width:620px){.xsec{margin-left:18px;margin-right:18px}}`;
 
   const body = `<div class="ps">
     <div class="hd">
-      <div class="hdl">${esc(doc.layout.name)} Template</div>
+      <div class="hdl">${doc.company.logoUrl ? `<img class="logo" src="${esc(doc.company.logoUrl)}" alt="">` : ''}<span>${esc(doc.layout.name)} Template</span></div>
       <div class="hdr">
         <div class="t">${esc(B.title).toUpperCase()}</div>
         <div class="p">${esc(doc.payslip.periodLabel)}</div>
@@ -226,8 +233,10 @@ export function renderStandardPayslipHtml(doc: PayslipDoc, opts: { embed?: boole
       <div class="col">${periodRows}<div class="row"><span class="k">Status</span><span class="v"><span class="pill${paid ? '' : ' open'}">${esc(statusText)}</span></span></div></div>
     </div>
     <div class="sep soft"></div>
+    ${xs('AFTER_DETAILS')}
     ${cards}
     <div class="tables">${earnTable}${dedTable}</div>
+    ${xs('AFTER_TABLES')}
     <div class="sep strong"></div>
     <div class="net">
       <div class="netl">
@@ -237,6 +246,7 @@ export function renderStandardPayslipHtml(doc: PayslipDoc, opts: { embed?: boole
       <div class="vsep"></div>
       <div class="box"><span class="amt">${esc(fm(doc.totals.net))}</span></div>
     </div>
+    ${xs('BEFORE_SIGNATURE')}
     <div class="foot">
       ${stamp}
       ${signature}
@@ -280,7 +290,9 @@ export function drawStandardPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   };
 
   // ── Header ──
-  pdf.font(bold).fontSize(16).fillColor(NAVY).text(`${doc.layout.name} Template`, left, y, { width: width * 0.55 });
+  const logoW = drawLogo(pdf, doc.company.logoImage, left, y - 4, 90, 30);
+  const hx = left + (logoW ? logoW + 10 : 0);
+  pdf.font(bold).fontSize(16).fillColor(NAVY).text(`${doc.layout.name} Template`, hx, y + (logoW ? 3 : 0), { width: width * 0.55 - (hx - left) });
   pdf.font(bold).fontSize(16).fillColor(BLUE).text(B.title.toUpperCase(), left, y, { width, align: 'right' });
   pdf.font(reg).fontSize(9.5).fillColor(NAVY).text(doc.payslip.periodLabel, left, y + 21, { width, align: 'right' });
   pdf.font(bold).fontSize(9.5).fillColor(BLUE).text(doc.payslip.number, left, y + 33, { width, align: 'right' });
@@ -315,6 +327,7 @@ export function drawStandardPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   }
   if (F.statutoryIds) { kv('l', 'PAN', doc.employee.pan); kv('l', 'UAN', doc.employee.uan); kv('l', 'ESI No.', doc.employee.esi); }
   if (F.ctc && doc.totals.ctcAnnual != null) kv('l', 'Annual CTC', fm(doc.totals.ctcAnnual));
+  for (const x of doc.extraFields) kv('l', x.label, x.value);
   kv('r', 'Pay period', doc.payslip.periodLabel);
   kv('r', 'Payslip no.', doc.payslip.number);
   if (doc.payslip.cycleName) kv('r', 'Cycle', doc.payslip.cycleName);
@@ -344,6 +357,8 @@ export function drawStandardPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   y = Math.max(colY.l, colY.r) + 14;
   pdf.save().lineWidth(0.6).strokeColor(HAIRLINE).moveTo(left, y).lineTo(right, y).stroke().restore();
   y += 16;
+  const sectionStyle = { left, width, fontSize: 8.5, title: BLUE, border: HAIRLINE_2, label: SLATE, value: INK, reg, bold, after: 14 };
+  y = drawSectionsPdf(pdf, doc.extraSections, 'AFTER_DETAILS', { ...sectionStyle, y });
 
   // ── Attendance cards ──
   if (F.daysSummary && doc.days) {
@@ -415,6 +430,7 @@ export function drawStandardPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
     y += h;
   }
   y += 18;
+  y = drawSectionsPdf(pdf, doc.extraSections, 'AFTER_TABLES', { ...sectionStyle, y });
 
   // ── Net pay ──
   need(56);
@@ -434,6 +450,7 @@ export function drawStandardPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   // The vertical divider between the label and the amount.
   pdf.save().lineWidth(0.6).strokeColor(HAIRLINE).moveTo(boxX - 18, y - 2).lineTo(boxX - 18, y + 26).stroke().restore();
   y += Math.max(boxH, 34) + 16;
+  y = drawSectionsPdf(pdf, doc.extraSections, 'BEFORE_SIGNATURE', { ...sectionStyle, y });
 
   // ── PAID stamp and signature ──
   need(56);

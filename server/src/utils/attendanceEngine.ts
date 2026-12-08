@@ -27,6 +27,15 @@ export interface Policy {
   lateConversionUnit: string;   // HALF_DAY | LOP | NONE
   weeklyOffs: number[];
   assumeShiftEndOnMissingCheckout: boolean;
+  /** Late arrival is forgiven when the full-day hours are still worked (stayed late to make up). */
+  lateWaivedIfHoursMet?: boolean; // needs the full shift length worked
+  /** Late warnings: past the monthly limit, a late day counts as lateWarningAction. Replaces lateConversion while on. */
+  lateWarningEnabled?: boolean;
+  lateWarningLimit?: number;
+  lateWarningAction?: string; // HALF_DAY | ABSENT
+  /** Checking out more than this many minutes before shift end needs a reason. */
+  earlyCheckoutReasonEnabled?: boolean;
+  earlyCheckoutReasonMinutes?: number;
 }
 
 export const DEFAULT_LATE_BANDS: LateBand[] = [
@@ -50,6 +59,8 @@ export interface DayContext {
   holiday?: { name: string; isOptional: boolean } | null;
   leave?: { days: number; halfDay: boolean; halfDayPeriod: string | null; isPaid: boolean; leaveTypeName: string; requestId: string } | null;
   wfh?: boolean;
+  /** Approved on-duty request (client visit, travel…) — counts as present without punches. */
+  onDuty?: boolean;
 }
 
 export interface DayResult {
@@ -81,6 +92,30 @@ export function weekdayOf(date: Date): number { return date.getUTCDay(); }
 export const hhmmToMinutes = (s: string) => { const [h, m] = s.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
 export const minutesToHhmm = (n: number) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
 
+/** Minutes late (after grace; 0 = on time) for an arrival at `at`, and the late band it falls in. */
+export function arrivalFor(policy: Policy, at: Date): { lateMinutes: number; band: LateBand['status'] } {
+  const tz = policy.timezone || 'UTC';
+  const start = hhmmToMinutes(policy.shiftStart);
+  let r = (localMinutes(at, tz) - start + 1440) % 1440;
+  if (r > 720) r -= 1440; // well before the start = early, not a day late
+  const lateBy = Math.max(0, r);
+  if (lateBy <= policy.graceMinutes) return { lateMinutes: 0, band: 'PRESENT' };
+  const bands = policy.lateBands && policy.lateBands.length ? policy.lateBands : DEFAULT_LATE_BANDS;
+  const band = bands.find(b => b.untilMinutes == null || lateBy <= b.untilMinutes) ?? bands[bands.length - 1];
+  return { lateMinutes: lateBy, band: band.status };
+}
+
+/** How many minutes before the shift ends a check-out at `at` is (0 at or after the end). Same rule the day evaluation uses. */
+export function minutesBeforeShiftEnd(policy: Policy, at: Date): number {
+  const tz = policy.timezone || 'UTC';
+  const start = hhmmToMinutes(policy.shiftStart), end = hhmmToMinutes(policy.shiftEnd);
+  const shiftLen = ((end - start + 1440) % 1440) || 1440;
+  const outSlack = shiftLen + Math.floor((1440 - shiftLen) / 2);
+  let r = (localMinutes(at, tz) - start + 1440) % 1440;
+  if (r > outSlack) r -= 1440;
+  return Math.max(0, shiftLen - r);
+}
+
 function fmtDur(min: number) { const h = Math.floor(min / 60), m = min % 60; return h ? `${h}h${m ? ` ${m}m` : ''}` : `${m}m`; }
 
 // ─── Day evaluation ──────────────────────────────────────────────────────────
@@ -92,6 +127,11 @@ export function evaluateDay(policy: Policy, ctx: DayContext, now = new Date()): 
 
   // Worked time across sessions (an open session counts up to now, capped at shift end + OT window)
   const shiftStartMin = hhmmToMinutes(policy.shiftStart), shiftEndMin = hhmmToMinutes(policy.shiftEnd);
+  // Shift length; an end at or before the start means the shift crosses midnight (22:00–06:00 = 480).
+  const shiftLen = ((shiftEndMin - shiftStartMin + 1440) % 1440) || 1440;
+  /** Minutes from shift start to a clock time, so night shifts measure across midnight.
+   *  Times well before the start come out negative (an early arrival, not a 23-hour-late one). */
+  const sinceStart = (min: number, slack: number) => { const r = (min - shiftStartMin + 1440) % 1440; return r > slack ? r - 1440 : r; };
   let worked = 0;
   for (const s of sessions) {
     let out = s.checkOutAt;
@@ -99,8 +139,8 @@ export function evaluateDay(policy: Policy, ctx: DayContext, now = new Date()): 
       const sameDay = now.getTime() - s.checkInAt!.getTime() < 20 * 3_600_000;
       if (sameDay) out = now;
       else if (policy.assumeShiftEndOnMissingCheckout) { // assume they left at shift end
-        const inMin = localMinutes(s.checkInAt!, tz);
-        out = new Date(s.checkInAt!.getTime() + Math.max(0, shiftEndMin - inMin) * 60_000);
+        const rel = sinceStart(localMinutes(s.checkInAt!, tz), 720);
+        out = new Date(s.checkInAt!.getTime() + Math.max(0, shiftLen - rel) * 60_000);
       } else out = null;
     }
     if (out) worked += Math.max(0, Math.round((out.getTime() - s.checkInAt!.getTime()) / 60_000));
@@ -124,15 +164,19 @@ export function evaluateDay(policy: Policy, ctx: DayContext, now = new Date()): 
   // 3. No punches at all
   if (sessions.length === 0) {
     if (ctx.wfh) return { status: 'WFH', paidFraction: 1, ...metrics, reason: 'Work from home' };
+    if (ctx.onDuty) return { status: 'PRESENT', paidFraction: 1, ...metrics, reason: 'On duty' };
     if (ctx.leave?.halfDay) {
-      return { status: 'HALF_DAY', paidFraction: ctx.leave.isPaid ? 1 : 0.5, ...metrics, reason: `Half-day ${ctx.leave.leaveTypeName}, no attendance for the other half`, leaveRequestId: ctx.leave.requestId };
+      // Only the leave half is covered: paid leave pays that half, unpaid pays nothing.
+      return { status: 'HALF_DAY', paidFraction: ctx.leave.isPaid ? 0.5 : 0, ...metrics, reason: `Half-day ${ctx.leave.leaveTypeName}, no attendance for the other half`, leaveRequestId: ctx.leave.requestId };
     }
     return { status: 'ABSENT', paidFraction: 0, ...metrics, reason: 'No check-in' };
   }
 
-  // 4. Arrival band
-  const inMin = localMinutes(firstIn!, tz);
-  const lateBy = Math.max(0, inMin - shiftStartMin);
+  // 4. Arrival band. With a morning (AM) half-day leave the person is due at
+  // the middle of the shift, not its start — arriving after lunch is on time.
+  const halfLeaveAm = !!ctx.leave?.halfDay && ctx.leave.halfDayPeriod === 'AM';
+  const dueAfterStart = halfLeaveAm ? Math.floor(shiftLen / 2) : 0;
+  const lateBy = Math.max(0, sinceStart(localMinutes(firstIn!, tz), 720) - dueAfterStart);
   const lateMinutes = lateBy > policy.graceMinutes ? lateBy : 0;
   let arrival: DayStatus = 'PRESENT';
   if (lateMinutes > 0) {
@@ -149,16 +193,15 @@ export function evaluateDay(policy: Policy, ctx: DayContext, now = new Date()): 
 
   // Early departure
   let earlyMinutes = 0;
+  const outSlack = shiftLen + Math.floor((1440 - shiftLen) / 2);
   if (lastOut) {
-    const outMin = localMinutes(lastOut, tz);
-    const earlyBy = Math.max(0, shiftEndMin - outMin);
+    const earlyBy = Math.max(0, shiftLen - sinceStart(localMinutes(lastOut, tz), outSlack));
     if (earlyBy > policy.earlyDepartureGraceMinutes && !(halfLeave && halfLeave.halfDayPeriod === 'PM')) earlyMinutes = earlyBy;
   }
   // Overtime
   let overtimeMinutes = 0;
   if (policy.overtimeAfterMinutes > 0 && lastOut) {
-    const outMin = localMinutes(lastOut, tz);
-    const beyond = outMin - shiftEndMin - policy.overtimeAfterMinutes;
+    const beyond = sinceStart(localMinutes(lastOut, tz), outSlack) - shiftLen - policy.overtimeAfterMinutes;
     if (beyond >= policy.overtimeMinMinutes) overtimeMinutes = beyond;
   }
 
@@ -166,6 +209,11 @@ export function evaluateDay(policy: Policy, ctx: DayContext, now = new Date()): 
   let reason: string;
   if (!haveOut && !policy.assumeShiftEndOnMissingCheckout) {
     status = 'ABSENT'; reason = 'Checked in but never checked out';
+  } else if (arrival !== 'PRESENT' && policy.lateWaivedIfHoursMet && worked >= (halfLeave ? requiredFull : Math.max(requiredFull, shiftLen))) {
+    // Came late but stayed back for the whole shift length (e.g. 10:00–19:00 on a
+    // 9:00–18:00 shift): no late mark, no pay cut. Leaving at the normal time
+    // after arriving late does not make up the time, so that stays late.
+    status = 'PRESENT'; reason = `Arrived ${fmtDur(lateBy)} late, made up by working ${fmtDur(worked)}`;
   } else if (worked >= requiredFull) {
     status = arrival; reason = arrival === 'PRESENT' ? `Worked ${fmtDur(worked)}` : `Arrived ${fmtDur(lateBy)} late (${arrival.toLowerCase().replace('_', ' ')} band)`;
   } else if (worked >= requiredHalf) {
@@ -189,6 +237,11 @@ export interface Conversion { count: number; unit: string; extraLopDays: number;
 
 /** Lates beyond the monthly allowance convert into half days / LOP. Returns the deduction to apply on top of day statuses. */
 export function lateConversion(policy: Policy, lateCount: number): Conversion {
+  // With late warnings on, the cut happens on the day itself (see computeDays), not at month end.
+  if (policy.lateWarningEnabled) {
+    const limit = Math.max(1, policy.lateWarningLimit ?? 3);
+    return { count: lateCount, unit: 'NONE', extraLopDays: 0, halfDaysConverted: 0, note: lateCount ? `${lateCount} late arrival${lateCount === 1 ? '' : 's'} within the ${limit}-warning limit` : '' };
+  }
   const extra = Math.max(0, lateCount - policy.lateAllowedPerMonth);
   const every = Math.max(1, policy.lateConversionEvery);
   const units = policy.lateConversionUnit === 'NONE' ? 0 : Math.floor(extra / every);

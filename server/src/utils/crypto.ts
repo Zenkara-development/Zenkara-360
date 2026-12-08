@@ -27,14 +27,7 @@ export function secretsMatch(provided: string | null | undefined, expected: stri
   return crypto.timingSafeEqual(a, b);
 }
 
-// Hash whatever string the operator provides down to a 32-byte key, so
-// ENCRYPTION_KEY can be any passphrase rather than requiring exact hex.
-function deriveKey(passphrase: string): Buffer {
-  return crypto.createHash('sha256').update(passphrase).digest();
-}
-
-function getKey(passphrase?: string): Buffer {
-  if (passphrase) return deriveKey(passphrase);
+function getKey(): Buffer {
   const secret = process.env.ENCRYPTION_KEY;
   if (!secret) {
     throw new Error(
@@ -42,29 +35,28 @@ function getKey(passphrase?: string): Buffer {
       'string — required to store connected mailbox credentials securely.',
     );
   }
-  return deriveKey(secret);
+  // Hash whatever string the operator provides down to a 32-byte key, so
+  // ENCRYPTION_KEY can be any passphrase rather than requiring exact hex.
+  return crypto.createHash('sha256').update(secret).digest();
 }
 
-/**
- * Encrypts a secret (e.g. a connected mailbox password) for storage.
- * `passphrase` overrides ENCRYPTION_KEY — only scripts/rotate-encryption-key.ts uses it.
- */
-export function encryptSecret(plaintext: string, passphrase?: string): string {
+/** Encrypts a secret (e.g. a connected mailbox password) for storage. */
+export function encryptSecret(plaintext: string): string {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv(ALGO, getKey(passphrase), iv);
+  const cipher = crypto.createCipheriv(ALGO, getKey(), iv);
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
   return [FORMAT_PREFIX, iv.toString('hex'), authTag.toString('hex'), encrypted.toString('hex')].join(':');
 }
 
 /** Decrypts a value produced by encryptSecret(). Throws if malformed. */
-export function decryptSecret(stored: string, passphrase?: string): string {
+export function decryptSecret(stored: string): string {
   const parts = stored.split(':');
   if (parts.length !== 4 || parts[0] !== FORMAT_PREFIX) {
     throw new Error('Value is not in the expected encrypted format');
   }
   const [, ivHex, authTagHex, dataHex] = parts;
-  const decipher = crypto.createDecipheriv(ALGO, getKey(passphrase), Buffer.from(ivHex, 'hex'));
+  const decipher = crypto.createDecipheriv(ALGO, getKey(), Buffer.from(ivHex, 'hex'));
   decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
   const decrypted = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
   return decrypted.toString('utf8');

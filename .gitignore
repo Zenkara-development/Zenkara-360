@@ -76,23 +76,11 @@ client/ios/App/App/public/
 # Deployment tarballs built for upload
 *.tar.gz
 
-# Local Git backup
-client/.git-client-backup/
+# Pre-change snapshots (no git yet)
+.baseline/
+*.tgz
 
-# Old frontend backup
-client/_backup_pre_ui/
-
-# Local Claude configuration
-.claude/
-
-# Sensitive token screenshot
-Claude outputs/wf-admin-token.png
-
-# Environment secrets
-.env.*
-!.env.example
-!server/.env.example
-
-# Private keys
-*.pem
-*.key
+# Local .env backups hold real secrets
+.env.backup-*
+*.env.backup-*
+.env.bak*

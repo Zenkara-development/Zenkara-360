@@ -15,7 +15,7 @@ interface Props {
    * 'verify'  — captures one frame for a check-in.
    * 'reenrol' — captures `samples` frames for a *replacement* request: the
    *             employee reviews them and then sends them for approval. The
-   *             existing Face ID keeps working until a Super Admin decides.
+   *             existing Face ID keeps working until HR or an admin decides.
    */
   mode: Mode;
   samples?: number;
@@ -149,9 +149,9 @@ export function FaceCaptureModal({ open, onClose, mode, samples = 3, onCaptured,
 
   const defaultSubtitle =
     mode === 'enrol'
-      ? `We'll capture ${samples} quick samples. Only a numeric face signature is stored for matching — replacing this face later goes through a Super Admin.`
+      ? `We'll capture ${samples} quick samples. Only a numeric face signature is stored for matching — replacing this face later needs approval from HR or an admin.`
       : mode === 'reenrol'
-        ? `We'll capture ${samples} quick samples of your new Face ID and send them to a Super Admin for approval. Your current Face ID keeps working until it's approved.`
+        ? `We'll capture ${samples} quick samples of your new Face ID and send them to HR or an admin for approval. Your current Face ID keeps working until it's approved.`
         : 'Look at the camera to confirm it\'s you. This is compared with your enrolled face.';
 
   /* A failed re-enrolment submission keeps the captured samples so the

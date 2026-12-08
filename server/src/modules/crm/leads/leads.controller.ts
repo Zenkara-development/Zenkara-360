@@ -1,6 +1,8 @@
 import { Response, NextFunction } from 'express';
+import { assertRefsInOrg } from '../../../utils/entityAccess';
 import { z } from 'zod';
 import { prisma } from '../../../utils/prisma';
+import { recordScope } from '../../../utils/recordScope';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { AppError } from '../../../middleware/errorHandler';
 import { parsePagination, paginate } from '../../../utils/pagination';
@@ -44,7 +46,7 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction) 
     const orgId = req.user!.orgId;
     const { status, search, tagId, departmentId } = req.query as Record<string, string>;
     const pag = parsePagination(req);
-    const where: any = { orgId };
+    const where: any = { orgId, AND: [await recordScope(req.user!, 'lead')] };
     if (status) where.status = status;
     if (departmentId) where.departmentId = departmentId;
     if (search) where.contact = { name: { contains: search, mode: 'insensitive' } };
@@ -64,6 +66,7 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction) 
 export async function create(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const data = Schema.parse(req.body);
+    await assertRefsInOrg(req.user!.orgId, data as Record<string, unknown>, ['contactId','assignedTo']);
     const orgId = req.user!.orgId;
     let contactId = data.contactId;
     if (!contactId && data.name) {
@@ -88,7 +91,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
 export async function getOne(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const lead = await prisma.lead.findFirst({
-      where: { id: req.params.id, orgId: req.user!.orgId },
+      where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'lead')] },
       include: { ...include, activities: { orderBy: [{ done: 'asc' }, { dueAt: 'asc' }, { createdAt: 'desc' }], include: { createdByUser: { select: { id: true, name: true } } } } },
     });
     if (!lead) throw new AppError(404, 'Lead not found');
@@ -99,8 +102,9 @@ export async function getOne(req: AuthRequest, res: Response, next: NextFunction
 export async function update(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const { name, email, ...leadData } = Schema.partial().parse(req.body);
+    await assertRefsInOrg(req.user!.orgId, leadData as Record<string, unknown>, ['contactId','assignedTo']);
     const orgId = req.user!.orgId;
-    const existing = await prisma.lead.findFirst({ where: { id: req.params.id, orgId } });
+    const existing = await prisma.lead.findFirst({ where: { id: req.params.id, orgId, AND: [await recordScope(req.user!, 'lead', 'update')] } });
     if (!existing) throw new AppError(404, 'Lead not found');
 
     // `name`/`email` belong to the linked Contact, not the Lead itself — the
@@ -131,7 +135,7 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
 export async function convert(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const orgId = req.user!.orgId;
-    const lead = await prisma.lead.findFirst({ where: { id: req.params.id, orgId }, include });
+    const lead = await prisma.lead.findFirst({ where: { id: req.params.id, orgId, AND: [await recordScope(req.user!, 'lead', 'update')] }, include });
     if (!lead) throw new AppError(404, 'Lead not found');
     if (lead.status === 'CONVERTED') throw new AppError(400, 'Lead already converted');
 
@@ -169,7 +173,7 @@ export async function convert(req: AuthRequest, res: Response, next: NextFunctio
 
 export async function remove(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { count } = await prisma.lead.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const { count } = await prisma.lead.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'lead', 'delete')] } });
     // Comments, attachments and tasks hang off this record by a loose
     // entityType/entityId pair, so the database cannot cascade them.
     if (count) await purgeEntityChildren('LEAD', req.params.id, req.user!.orgId);

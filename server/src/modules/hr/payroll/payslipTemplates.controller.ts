@@ -13,13 +13,14 @@ import { sendMail } from '../../../utils/mailer';
 import {
   LAYOUTS, PAYSLIP_FIELDS, buildPayslipDoc, samplePayslipDoc, renderPayslipHtml, renderPayslipPdf, renderPayslipBundlePdf, type PayslipDoc,
 } from '../../../utils/payslipRender';
+import { EXTRAS_KEY, EXTRA_ATTRIBUTES, EXTRA_POSITIONS, EXTRA_LIMITS } from '../../../utils/payslipExtras';
 import {
   CUSTOM_VARIABLES, CUSTOM_KEY, validateCustomTemplate, isCustomTemplate,
   MAX_CUSTOM_HTML_CHARS, MAX_CUSTOM_CSS_CHARS,
 } from '../../../utils/payslipCustomRender';
 import { STARTER_HTML, STARTER_CSS } from '../../../utils/payslipCustomStarter';
+import { isPayrollAdmin } from '../../../middleware/requireAccess';
 
-const MANAGER_ROLES = ['SUPER_ADMIN', 'IT_MANAGER', 'CRM_MANAGER'];
 const emptyToNull = (v: unknown) => (v === '' ? null : v);
 const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 
@@ -33,9 +34,62 @@ const CustomPayloadSchema = z.object({
   fontFamily: z.string().max(120).optional(),
 });
 
+/** The organisation's own fields and sections (see utils/payslipExtras.ts). */
+const L = EXTRA_LIMITS;
+const ExtraItemSchema = z.object({
+  id: z.string().min(1).max(40),
+  label: z.string().trim().min(1, 'Every custom field needs a label').max(L.label),
+  source: z.enum(['TEXT', 'EMPLOYEE', 'PER_EMPLOYEE']),
+  value: z.string().max(L.value).nullable().optional(),
+  attr: z.string().refine(k => EXTRA_ATTRIBUTES.some(a => a.key === k), 'Unknown employee detail').nullable().optional(),
+  values: z.record(z.string().max(L.value)).nullable().optional(),
+}).superRefine((i, ctx) => {
+  if (i.source === 'EMPLOYEE' && !i.attr) ctx.addIssue({ code: 'custom', message: `Pick which employee detail "${i.label}" shows` });
+});
+const ExtraSectionSchema = z.object({
+  id: z.string().min(1).max(40),
+  title: z.string().trim().min(1, 'Every custom section needs a title').max(L.title),
+  position: z.enum(['AFTER_DETAILS', 'AFTER_TABLES', 'BEFORE_SIGNATURE']),
+  text: z.string().max(L.text).nullable().optional(),
+  items: z.array(ExtraItemSchema).max(L.itemsPerSection, `A section can have at most ${L.itemsPerSection} rows`).default([]),
+});
+const ExtrasSchema = z.object({
+  fields: z.array(ExtraItemSchema).max(L.fields, `At most ${L.fields} custom fields`).default([]),
+  sections: z.array(ExtraSectionSchema).max(L.sections, `At most ${L.sections} custom sections`).default([]),
+});
+type Extras = z.infer<typeof ExtrasSchema>;
+
+/**
+ * Stores the extras under `_extras` in the template's showFields JSON.
+ * `extras` undefined keeps what the template already had. Per-employee
+ * values are kept only for people in this organisation, and blank ones are
+ * dropped.
+ */
+async function applyExtras(orgId: string, showFields: Record<string, unknown>, extras: Extras | null | undefined, previous: unknown) {
+  if (extras === undefined) {
+    if (previous) showFields[EXTRAS_KEY] = previous;
+    return showFields;
+  }
+  if (!extras || (!extras.fields.length && !extras.sections.length)) { delete showFields[EXTRAS_KEY]; return showFields; }
+  const all = [...extras.fields, ...extras.sections.flatMap(sct => sct.items)];
+  const ids = [...new Set(all.flatMap(i => Object.keys(i.values ?? {})))];
+  const known = new Set(ids.length ? (await prisma.user.findMany({ where: { orgId, id: { in: ids } }, select: { id: true } })).map(u => u.id) : []);
+  const clean = (i: Extras['fields'][number]) => ({
+    id: i.id, label: i.label, source: i.source,
+    ...(i.source === 'TEXT' ? { value: i.value?.trim() || null } : {}),
+    ...(i.source === 'EMPLOYEE' ? { attr: i.attr } : {}),
+    ...(i.source === 'PER_EMPLOYEE' ? { values: Object.fromEntries(Object.entries(i.values ?? {}).filter(([k, v]) => known.has(k) && v.trim()).map(([k, v]) => [k, v.trim()])) } : {}),
+  });
+  showFields[EXTRAS_KEY] = {
+    fields: extras.fields.map(clean),
+    sections: extras.sections.map(sct => ({ id: sct.id, title: sct.title, position: sct.position, text: sct.text?.trim() || null, items: sct.items.map(clean) })),
+  };
+  return showFields;
+}
+
 const TemplateSchema = z.object({
   name: z.string().min(1).max(80),
-  layout: z.enum(['STANDARD', 'MODERN', 'MINIMAL', 'DETAILED', 'COMPACT', 'CORPORATE', 'BRANCH', 'STATEMENT', CUSTOM_LAYOUT]).default('STANDARD'),
+  layout: z.enum(['STANDARD', 'MODERN', 'MINIMAL', 'DETAILED', 'COMPACT', 'CORPORATE', 'BRANCH', 'STATEMENT', 'GRID', 'CLASSIC', CUSTOM_LAYOUT]).default('STANDARD'),
   isDefault: z.boolean().optional(),
   isActive: z.boolean().optional(),
   companyName: z.preprocess(emptyToNull, z.string().nullable().optional()),
@@ -53,6 +107,8 @@ const TemplateSchema = z.object({
   showFields: z.record(z.boolean()).nullable().optional(),
   /** The custom markup — only for a CUSTOM_HTML template. */
   custom: CustomPayloadSchema.nullable().optional(),
+  /** The organisation's own fields and sections. */
+  extras: ExtrasSchema.nullable().optional(),
   applicability: z.object({
     departmentIds: z.array(z.string()).optional(),
     locationIds: z.array(z.string()).optional(),
@@ -104,7 +160,7 @@ export async function ensureDefaultTemplate(orgId: string) {
 async function employeeFor(orgId: string, userId: string) {
   return prisma.employee.findFirst({
     where: { orgId, userId },
-    include: { department: { select: { name: true } }, location: { select: { name: true, addressLine1: true, addressLine2: true, city: true, state: true, postalCode: true, country: true } } },
+    include: { department: { select: { name: true } }, manager: { select: { displayName: true } }, location: { select: { name: true, addressLine1: true, addressLine2: true, city: true, state: true, postalCode: true, country: true } } },
   });
 }
 
@@ -142,6 +198,8 @@ export async function listTemplates(req: AuthRequest, res: Response, next: NextF
       fields: PAYSLIP_FIELDS,
       /** The custom-HTML designer's building blocks. */
       custom: { layout: CUSTOM_LAYOUT, variables: CUSTOM_VARIABLES, maxHtmlChars: MAX_CUSTOM_HTML_CHARS, maxCssChars: MAX_CUSTOM_CSS_CHARS },
+      /** What custom fields and sections can be built from. */
+      extras: { attributes: EXTRA_ATTRIBUTES, positions: EXTRA_POSITIONS, limits: EXTRA_LIMITS },
     });
   } catch (err) { next(err); }
 }
@@ -158,7 +216,7 @@ export async function createTemplate(req: AuthRequest, res: Response, next: Next
     const orgId = req.user!.orgId;
     const data = TemplateSchema.parse(req.body);
     await ensureDefaultTemplate(orgId);
-    const showFields = mergeCustom(data.showFields, data.custom, data.layout);
+    const showFields = await applyExtras(orgId, mergeCustom(data.showFields, data.custom, data.layout), data.extras, undefined);
     const t = await prisma.$transaction(async tx => {
       if (data.isDefault) await tx.payslipTemplate.updateMany({ where: { orgId }, data: { isDefault: false } });
       return tx.payslipTemplate.create({
@@ -185,11 +243,11 @@ export async function updateTemplate(req: AuthRequest, res: Response, next: Next
     const data = TemplateSchema.partial().parse(req.body);
     if (existing.isDefault && (data.isDefault === false || data.isActive === false)) throw new AppError(400, 'Make another template the default first');
     const layout = data.layout ?? existing.layout;
-    const showFields = mergeCustom(
+    const showFields = await applyExtras(orgId, mergeCustom(
       data.showFields === undefined ? (existing.showFields as any) : data.showFields,
       data.custom === undefined ? undefined : data.custom,
       layout,
-    );
+    ), data.extras, (existing.showFields as any)?.[EXTRAS_KEY]);
     const t = await prisma.$transaction(async tx => {
       if (data.isDefault) await tx.payslipTemplate.updateMany({ where: { orgId, id: { not: existing.id } }, data: { isDefault: false } });
       return tx.payslipTemplate.update({
@@ -265,7 +323,7 @@ const payslipInclude = {
 async function loadPayslipForRender(req: AuthRequest, id: string, templateOverride?: string) {
   const payslip = await prisma.payslip.findFirst({ where: { id, orgId: req.user!.orgId }, include: payslipInclude });
   if (!payslip) throw new AppError(404, 'Payslip not found');
-  const isManager = MANAGER_ROLES.includes(req.user!.role);
+  const isManager = await isPayrollAdmin(req, 'hr.payslip.read');
   if (!isManager && payslip.userId !== req.user!.id) throw new AppError(403, 'You can only view your own payslips');
   if (!isManager && payslip.status === 'DRAFT') throw new AppError(404, 'Payslip not found');
   return docFor(payslip, isManager && templateOverride ? templateOverride : undefined);
@@ -319,14 +377,18 @@ export async function previewTemplate(req: AuthRequest, res: Response, next: Nex
     const orgId = req.user!.orgId;
     let template: any;
     if (req.params.id === 'draft') {
-      const parsed = TemplateSchema.partial().parse({ ...(req.body ?? {}), name: req.body?.name || undefined });
+      // Custom fields are previewed as typed (a new field has no label yet);
+      // the renderer skips anything incomplete, and saving validates them.
+      const parsed = TemplateSchema.partial().parse({ ...(req.body ?? {}), name: req.body?.name || undefined, extras: undefined });
+      const draftExtras = req.body?.extras && typeof req.body.extras === 'object' ? req.body.extras : null;
       // An unsaved draft carries its custom markup in the request body. The
       // preview is deliberately NOT validated — a half-written document
       // still deserves to be looked at. Validation happens on save.
       const showFields = parsed.custom === undefined
         ? parsed.showFields ?? undefined
         : { ...(parsed.showFields ?? {}), [CUSTOM_KEY]: { ...(parsed.custom!), orientation: parsed.custom!.orientation ?? 'portrait' } };
-      template = { ...parsed, layout: parsed.layout ?? 'STANDARD', showFields };
+      const withExtras = draftExtras ? { ...(showFields ?? {}), [EXTRAS_KEY]: draftExtras } : showFields;
+      template = { ...parsed, layout: parsed.layout ?? 'STANDARD', showFields: withExtras };
     } else {
       template = await prisma.payslipTemplate.findFirst({ where: { id: req.params.id, orgId } });
     }

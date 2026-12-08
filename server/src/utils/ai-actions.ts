@@ -19,6 +19,9 @@ import { z, ZodSchema } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { AppError } from '../middleware/errorHandler';
+import type { Response, NextFunction } from 'express';
+import type { AuthRequest } from '../middleware/authenticate';
+import { isOrgWide } from '../middleware/requireAccess';
 import { runWorkflows } from './workflow-engine';
 import { scoreLead as aiScoreLead } from './ai';
 import { sendWhatsApp } from './whatsapp';
@@ -32,6 +35,37 @@ import { sendCampaignNow } from '../modules/campaigns/campaigns.controller';
 export interface AiActionContext {
   orgId: string;
   userId: string;
+  /** The signed-in user, for actions that run a regular controller as them. */
+  user?: { id: string; role: string; email: string; orgId: string };
+}
+
+/** A request object that looks like one from the signed-in user, for runAsUser(). */
+function asUserRequest(ctx: AiActionContext, parts: { params?: Record<string, string>; body?: unknown; query?: Record<string, string> }): AuthRequest {
+  if (!ctx.user) throw new AppError(500, 'This action needs the signed-in user');
+  return { user: ctx.user, params: parts.params ?? {}, body: parts.body ?? {}, query: parts.query ?? {}, headers: {}, socket: {} } as unknown as AuthRequest;
+}
+
+/**
+ * Runs an Express controller as the signed-in user and returns what it would
+ * have sent, or throws what it would have errored with. Used where an action
+ * must apply exactly the rules of the screen (leave, attendance).
+ */
+async function runAsUser(
+  ctx: AiActionContext,
+  controller: (req: AuthRequest, res: Response, next: NextFunction) => unknown,
+  parts: { params?: Record<string, string>; body?: unknown; query?: Record<string, string> },
+): Promise<unknown> {
+  const req = asUserRequest(ctx, parts);
+  return new Promise((resolve, reject) => {
+    const res: any = {
+      statusCode: 200,
+      status(code: number) { res.statusCode = code; return res; },
+      json(body: unknown) { resolve(body); return res; },
+      send(body: unknown) { resolve(body); return res; },
+      setHeader() { return res; },
+    };
+    Promise.resolve(controller(req, res as Response, (err?: unknown) => (err ? reject(err) : resolve(undefined)))).catch(reject);
+  });
 }
 
 export interface AiActionResult {
@@ -768,6 +802,13 @@ export const AI_ACTIONS: AiActionDefinition[] = [
     },
   },
 
+  // ── HR actions ───────────────────────────────────────────────────────────
+  // These run the real HR controllers (via runAsUser) rather than a copy of
+  // their logic: leave and attendance carry rules a copy kept missing — the
+  // reporting line, "not your own leave", multi-level approval, balance and
+  // overlap checks, working-day counts, notifications and the attendance
+  // recompute. Whatever the screen would refuse, the assistant refuses too.
+
   // ── Request leave (self-service) ─────────────────────────────────────────
   {
     name: 'REQUEST_LEAVE',
@@ -779,34 +820,15 @@ export const AI_ACTIONS: AiActionDefinition[] = [
     requiresConfirmation: true,
     schema: z.object({
       leaveTypeId: z.string().min(1),
-      startDate: z.string().min(1),
-      endDate: z.string().min(1),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       reason: z.string().max(500).optional(),
     }),
     handler: async (params, ctx) => {
-      const leaveType = await prisma.leaveType.findFirst({ where: { id: params.leaveTypeId, orgId: ctx.orgId, isActive: true } });
-      if (!leaveType) throw new AppError(404, 'Leave type not found');
-      const [sy, sm, sd] = params.startDate.split('-').map(Number);
-      const [ey, em, ed] = params.endDate.split('-').map(Number);
-      const startDate = new Date(Date.UTC(sy, sm - 1, sd));
-      const endDate = new Date(Date.UTC(ey, em - 1, ed));
-      if (endDate < startDate) throw new AppError(400, 'End date must be on or after the start date');
-      const days = Math.round((endDate.getTime() - startDate.getTime()) / 86400000) + 1;
-
-      const request = await prisma.leaveRequest.create({
-        data: { orgId: ctx.orgId, userId: ctx.userId, leaveTypeId: params.leaveTypeId, startDate, endDate, days, reason: params.reason },
-        include: { user: { select: { name: true } } },
-      });
-      // In-app notification only here (not the email-every-manager loop
-      // leave.controller.ts's createRequest also does) — a reasonable trim,
-      // not a correctness gap: the request is fully created and visible
-      // either way, this just skips a duplicate notification channel.
-      notifyOrgAdmins({
-        orgId: ctx.orgId, type: 'LEAVE_REQUESTED', title: `${request.user.name} requested ${leaveType.name}`,
-        body: `${params.startDate} → ${params.endDate} (${days} day${days === 1 ? '' : 's'})`,
-        entityType: 'LEAVE_REQUEST', entityId: request.id,
-      }).catch(() => {});
-      return { summary: `Requested ${days} day${days === 1 ? '' : 's'} of ${leaveType.name} (${params.startDate} → ${params.endDate}).`, data: request };
+      const leave = await import('../modules/hr/leave/leave.controller');
+      const request: any = await runAsUser(ctx, leave.createRequest, { body: params });
+      const days = Number(request?.days ?? 0);
+      return { summary: `Requested ${days} day${days === 1 ? '' : 's'} of ${request?.leaveType?.name ?? 'leave'} (${params.startDate} → ${params.endDate}).`, data: request };
     },
   },
 
@@ -817,24 +839,15 @@ export const AI_ACTIONS: AiActionDefinition[] = [
     description: 'Approves a pending leave request (e.g. "approve Priya\'s leave request"). Match the request from the pendingLeaveRequests context list.',
     example: "Approve Priya's leave request",
     paramsHint: '{ leaveRequestId: string }',
-    allowedRoles: MANAGERS,
+    // Anyone may ask; the leave controller decides (reporting line, HR, never your own).
+    allowedRoles: ALL_USERS,
     requiresConfirmation: true,
     schema: z.object({ leaveRequestId: z.string().min(1) }),
     handler: async (params, ctx) => {
-      const request = await prisma.leaveRequest.findFirst({
-        where: { id: params.leaveRequestId, orgId: ctx.orgId },
-        include: { leaveType: true, user: { select: { name: true } } },
-      });
-      if (!request) throw new AppError(404, 'Leave request not found');
-      if (request.status !== 'PENDING') throw new AppError(400, `This request is already ${request.status.toLowerCase()}`);
-      const updated = await prisma.leaveRequest.update({
-        where: { id: request.id },
-        data: { status: 'APPROVED', decidedBy: ctx.userId, decidedAt: new Date() },
-      });
-      await prisma.notification.create({
-        data: { orgId: ctx.orgId, userId: request.userId, type: 'STATUS_CHANGE', title: `Your ${request.leaveType.name} request was approved`, entityId: request.id, entityType: 'LEAVE_REQUEST' },
-      });
-      return { summary: `Approved ${request.user.name}'s ${request.leaveType.name} request.`, data: updated };
+      const leave = await import('../modules/hr/leave/leave.controller');
+      const updated: any = await runAsUser(ctx, leave.approveRequest, { params: { id: params.leaveRequestId } });
+      const who = updated?.user?.name ?? 'the';
+      return { summary: updated?.status === 'APPROVED' ? `Approved ${who}'s leave request.` : `Recorded your approval of ${who}'s leave request — it now goes to the next approver.`, data: updated };
     },
   },
 
@@ -845,57 +858,39 @@ export const AI_ACTIONS: AiActionDefinition[] = [
     description: 'Rejects a pending leave request with a reason (e.g. "reject Priya\'s leave request, we\'re short-staffed that week"). Match the request from the pendingLeaveRequests context list.',
     example: "Reject Priya's leave request due to coverage",
     paramsHint: '{ leaveRequestId: string, reason: string }',
-    allowedRoles: MANAGERS,
+    allowedRoles: ALL_USERS,
     requiresConfirmation: true,
     schema: z.object({ leaveRequestId: z.string().min(1), reason: z.string().min(1).max(500) }),
     handler: async (params, ctx) => {
-      const request = await prisma.leaveRequest.findFirst({
-        where: { id: params.leaveRequestId, orgId: ctx.orgId },
-        include: { leaveType: true, user: { select: { name: true } } },
-      });
-      if (!request) throw new AppError(404, 'Leave request not found');
-      if (request.status !== 'PENDING') throw new AppError(400, `This request is already ${request.status.toLowerCase()}`);
-      const updated = await prisma.leaveRequest.update({
-        where: { id: request.id },
-        data: { status: 'REJECTED', decidedBy: ctx.userId, decidedAt: new Date(), rejectionReason: params.reason },
-      });
-      await prisma.notification.create({
-        data: { orgId: ctx.orgId, userId: request.userId, type: 'STATUS_CHANGE', title: `Your ${request.leaveType.name} request was rejected`, body: params.reason, entityId: request.id, entityType: 'LEAVE_REQUEST' },
-      });
-      return { summary: `Rejected ${request.user.name}'s ${request.leaveType.name} request.`, data: updated };
+      const leave = await import('../modules/hr/leave/leave.controller');
+      const updated: any = await runAsUser(ctx, leave.rejectRequest, { params: { id: params.leaveRequestId }, body: { reason: params.reason } });
+      return { summary: `Rejected ${updated?.user?.name ?? 'the'}'s leave request.`, data: updated };
     },
   },
 
-  // ── Manual attendance entry (manager exception path) ─────────────────────
+  // ── Manual attendance entry (HR exception path) ──────────────────────────
   {
     name: 'MANUAL_ATTENDANCE_ENTRY',
     label: 'Add a manual attendance entry',
     description: 'Adds a manual attendance session for an employee, bypassing the usual office-location/network checks (e.g. "log John as present today from 9 to 5"). Match the employee by name from the orgUsers context list. Self check-in/out isn\'t an AI action — it requires the employee\'s real device location, which the AI has no way to provide.',
     example: 'Log John as present today from 9am to 5pm',
     paramsHint: '{ userId: string, date: "YYYY-MM-DD", checkInAt?: ISO datetime string, checkOutAt?: ISO datetime string, notes?: string }',
-    allowedRoles: MANAGERS,
+    allowedRoles: ALL_USERS,
     requiresConfirmation: true,
     schema: z.object({
       userId: z.string().min(1),
-      date: z.string().min(1),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       checkInAt: z.string().optional(),
       checkOutAt: z.string().optional(),
       notes: z.string().max(300).optional(),
     }),
     handler: async (params, ctx) => {
-      const target = await prisma.user.findFirst({ where: { id: params.userId, orgId: ctx.orgId } });
-      if (!target) throw new AppError(404, 'User not found');
-      const [y, m, d] = params.date.split('-').map(Number);
-      const date = new Date(Date.UTC(y, m - 1, d));
-      const record = await prisma.attendanceRecord.create({
-        data: {
-          orgId: ctx.orgId, userId: params.userId, date,
-          checkInAt: params.checkInAt ? new Date(params.checkInAt) : undefined,
-          checkOutAt: params.checkOutAt ? new Date(params.checkOutAt) : undefined,
-          notes: params.notes, source: 'MANUAL',
-        },
-      });
-      return { summary: `Added a manual attendance entry for ${target.name} on ${params.date}.`, data: record };
+      // Same gate as POST /hr/attendance/manual: HR or the Super Admin only.
+      const req = asUserRequest(ctx, {});
+      if (!(await isOrgWide(req, 'hr.attendance.update'))) throw new AppError(403, 'Only HR or an admin can add manual attendance entries');
+      const att = await import('../modules/hr/attendance/attendance.controller');
+      const record: any = await runAsUser(ctx, att.manualEntry, { body: params });
+      return { summary: `Added a manual attendance entry on ${params.date}.`, data: record };
     },
   },
 ];

@@ -9,7 +9,7 @@ import {
 } from '../../api/faceReenrollment';
 
 /**
- * Face Approvals — the Super Admin's queue for Face ID re-enrolment requests.
+ * Face Approvals — the Super Admin's and HR's queue for Face ID re-enrolment requests.
  *
  * An employee who already has a Face ID cannot replace it themselves; they
  * send a request and this screen is where it gets decided. The reviewer
@@ -53,7 +53,7 @@ export function FaceApprovalsTable({ onOpen }: { onOpen: (id: string) => void })
         <EmptyState
           icon={<ScanFace />}
           title="No Face ID requests waiting"
-          description="When an employee asks to replace their Face ID, the request lands here for a Super Admin to approve or reject."
+          description="When an employee asks to replace their Face ID, the request lands here for HR or an admin to approve or reject."
         />
       </Card>
     );

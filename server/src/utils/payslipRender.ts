@@ -19,10 +19,13 @@ import {
 } from './payslipCustomRender';
 import { renderCustomPayslipPdf } from './payslipCustomPdf';
 import { renderStandardPayslipHtml, drawStandardPayslip } from './payslipStandard';
+import { renderGridPayslipHtml, drawGridPayslip, renderClassicPayslipHtml, drawClassicPayslip } from './payslipOffice';
+import { attachLogos, drawLogo } from './payslipLogo';
+import { resolveExtras, sectionsHtml, sectionsCss, drawSectionsPdf, type ResolvedExtra, type ResolvedSection } from './payslipExtras';
 
 // ─── Layout registry ─────────────────────────────────────────────────────────
 
-export type LayoutKey = 'STANDARD' | 'MODERN' | 'MINIMAL' | 'DETAILED' | 'COMPACT' | 'CORPORATE' | 'BRANCH' | 'STATEMENT';
+export type LayoutKey = 'STANDARD' | 'MODERN' | 'MINIMAL' | 'DETAILED' | 'COMPACT' | 'CORPORATE' | 'BRANCH' | 'STATEMENT' | 'GRID' | 'CLASSIC';
 
 export interface LayoutStyle {
   key: LayoutKey;
@@ -53,6 +56,8 @@ export const LAYOUTS: LayoutStyle[] = [
   { key: 'CORPORATE', name: 'Corporate',  description: 'Fully boxed tables, serif body, formal signatory block.',                  header: 'boxed', columns: 2, density: 'normal',  bordered: true,  defaults: { amountInWords: true, signature: true }, serif: true },
   { key: 'BRANCH',    name: 'Branch',     description: 'Branch / office address takes the header; ideal for multi-location orgs.', header: 'band',  columns: 2, density: 'normal',  bordered: false, defaults: { location: true, bankDetails: true }, branchHeader: true },
   { key: 'STATEMENT', name: 'Statement',  description: 'One statement-style table: earnings, then deductions, then net — like a bank statement.', header: 'line', columns: 1, density: 'normal', bordered: true, defaults: { amountInWords: true } },
+  { key: 'GRID',      name: 'Clean grid', description: 'Large PAYSLIP title with the logo on the right, details in a four-column grid, earnings beside deductions, grey net-pay band.', header: 'plain', columns: 2, density: 'normal', bordered: false, defaults: { joiningDate: true, bankDetails: true, statutoryIds: true, daysSummary: true, amountInWords: true, signature: false, paidStamp: false } },
+  { key: 'CLASSIC',   name: 'Classic boxed', description: 'Centred serif letterhead, bordered details box, one ruled earnings/deductions table, net pay in words, remarks and print date.', header: 'boxed', columns: 2, density: 'normal', bordered: true, serif: true, defaults: { joiningDate: true, location: true, bankDetails: true, statutoryIds: true, daysSummary: true, amountInWords: true, signature: false, paidStamp: false } },
 ];
 export const layoutFor = (key: string | null | undefined): LayoutStyle => LAYOUTS.find(l => l.key === key) ?? LAYOUTS[0];
 
@@ -95,7 +100,9 @@ export interface PayslipDoc {
   fields: Record<FieldKey, boolean>;
   currency: string;
   locale: string;
-  company: { name: string; address: string | null; logoUrl: string | null; branch: string | null; branchAddress: string | null };
+  company: { name: string; address: string | null; logoUrl: string | null; branch: string | null; branchAddress: string | null;
+    /** PNG/JPEG bytes of the logo, filled in just before a PDF is drawn (see utils/payslipLogo.ts). */
+    logoImage?: Buffer | null };
   brand: { primary: string; accent: string; title: string; headerNote: string | null; footerNote: string | null; signatureLabel: string; signatoryName: string | null; signatureUrl: string | null; showSignature: boolean };
   payslip: { number: string; periodLabel: string; periodStart: string | null; periodEnd: string | null; status: string; paidAt: string | null; generatedAt: string; cycleName: string | null };
   employee: { name: string; code: string | null; designation: string | null; department: string | null; location: string | null; joiningDate: string | null; costCenter: string | null; email: string | null; bankName: string | null; bankAccountMasked: string | null; bankIfsc: string | null; pan: string | null; uan: string | null; esi: string | null };
@@ -108,6 +115,9 @@ export interface PayslipDoc {
   netInWords: string;
   /** The administrator's own markup, when this is a custom-HTML template. */
   custom?: CustomTemplatePayload | null;
+  /** The organisation's own fields (employee column) and sections. */
+  extraFields: ResolvedExtra[];
+  extraSections: ResolvedSection[];
 }
 
 const MONTHS = ['', 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -116,9 +126,10 @@ const iso = (d: any) => (d ? new Date(d).toISOString().slice(0, 10) : null);
 const mask = (acct: string | null | undefined) => (acct ? acct.replace(/.(?=.{4})/g, 'X') : null);
 
 export function buildPayslipDoc(input: {
-  payslip: any; template: any; employee: any | null; org: { name: string; currency: string };
+  payslip: any; template: any; employee: any | null; org: { name: string; currency: string }; sample?: boolean;
 }): PayslipDoc {
   const { payslip: p, template: t, employee: e, org } = input;
+  const extras = resolveExtras(t, e, p, !!input.sample);
   const layout = layoutFor(t?.layout);
   const fields = resolveFields(layout, t?.showFields);
   const lines: any[] = (p.lines ?? []).slice().sort((a: any, b: any) => a.displayOrder - b.displayOrder);
@@ -162,6 +173,8 @@ export function buildPayslipDoc(input: {
     earnings, reimbursements, deductions, employerContributions, totals,
     netInWords: amountInWords(totals.net, org.currency || 'INR'),
     custom: customPayloadOf(t),
+    extraFields: extras.fields,
+    extraSections: extras.sections,
   };
 }
 
@@ -181,8 +194,9 @@ export function samplePayslipDoc(template: any, org: { name: string; currency: s
     workingDays: 22, paidDays: 21, presentDays: 20, leaveDays: 1, halfDays: 0, lopDays: 1, overtimeHours: 2.5, lines,
     user: { name: 'Priya Sharma', email: 'priya@example.com', department: 'Engineering' }, employeeSalary: { ctcAnnual: 720000 },
   };
-  const employee = { employeeCode: 'EMP-0042', designation: 'Senior Engineer', department: { name: 'Engineering' }, location: { name: 'Hyderabad', addressLine1: 'Plot 12, HITEC City', city: 'Hyderabad', state: 'Telangana', postalCode: '500081', country: 'India' }, joiningDate: new Date(y - 2, 3, 1), costCenter: 'CC-ENG-01', workEmail: 'priya@example.com', bankName: 'HDFC Bank', bankAccountNumber: '50100123456789', bankIfsc: 'HDFC0001234', taxId: 'ABCDE1234F', socialSecurityId: '100987654321', nationalId: null };
-  return buildPayslipDoc({ payslip, template, employee, org });
+  const employee = { firstName: 'Priya', phone: '+91 98765 43210', personalEmail: 'priya.s@example.com', dateOfBirth: new Date(Date.UTC(1994, 6, 14)), gender: 'FEMALE', bloodGroup: 'B+', maritalStatus: 'SINGLE', employmentType: 'FULL_TIME', workMode: 'HYBRID', manager: { displayName: 'Arjun Rao' }, probationEndDate: new Date(Date.UTC(y - 2, 9, 1)), confirmationDate: new Date(Date.UTC(y - 2, 9, 1)), addressLine1: '4-12 Madhapur', city: 'Hyderabad', state: 'Telangana', postalCode: '500081', country: 'India', bankAccountName: 'Priya Sharma', employeeCode: 'EMP-0042', designation: 'Senior Engineer', department: { name: 'Engineering' }, location: { name: 'Hyderabad', addressLine1: 'Plot 12, HITEC City', city: 'Hyderabad', state: 'Telangana', postalCode: '500081', country: 'India' }, joiningDate: new Date(y - 2, 3, 1), costCenter: 'CC-ENG-01', workEmail: 'priya@example.com', bankName: 'HDFC Bank', bankAccountNumber: '50100123456789', bankIfsc: 'HDFC0001234', taxId: 'ABCDE1234F', socialSecurityId: '100987654321', nationalId: null };
+  const periodStart = new Date(Date.UTC(y, m - 1, 1)), periodEnd = new Date(Date.UTC(y, m, 0));
+  return buildPayslipDoc({ payslip: { ...payslip, periodStart, periodEnd }, template, employee, org, sample: true });
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -234,6 +248,8 @@ export function renderPayslipHtml(doc: PayslipDoc, opts: { embed?: boolean } = {
   if (doc.layout.key === 'STANDARD') {
     return renderStandardPayslipHtml(doc, opts);
   }
+  if (doc.layout.key === 'GRID') return renderGridPayslipHtml(doc, opts);
+  if (doc.layout.key === 'CLASSIC') return renderClassicPayslipHtml(doc, opts);
   const { layout: L, fields: F, brand: B } = doc;
   const fm = (v: number) => money(v, doc.currency, doc.locale);
   const fs = L.density === 'compact' ? 11 : L.density === 'airy' ? 13 : 12;
@@ -260,6 +276,7 @@ export function renderPayslipHtml(doc: PayslipDoc, opts: { embed?: boolean } = {
     F.statutoryIds && detail('UAN', doc.employee.uan),
     F.statutoryIds && detail('ESI No.', doc.employee.esi),
     F.ctc && doc.totals.ctcAnnual != null && detail('Annual CTC', fm(doc.totals.ctcAnnual)),
+    ...doc.extraFields.map(x => detail(x.label, x.value)),
   ].filter(Boolean).join('');
   const periodBlock = [
     detail('Pay period', doc.payslip.periodLabel),
@@ -331,7 +348,9 @@ export function renderPayslipHtml(doc: PayslipDoc, opts: { embed?: boolean } = {
     .foot{margin-top:${pad * 4}px;text-align:center;font-size:${fs - 2}px;color:#9ca3af;white-space:pre-line}
     .stamp{display:inline-block;transform:rotate(-12deg);border:3px solid #16a34a;color:#16a34a;font-weight:800;font-size:20px;letter-spacing:.2em;padding:3px 14px;border-radius:6px;opacity:.8;margin:8px 0 0 12px}
     .sig{align-items:flex-end}
-    @media print{.ps{max-width:none} @page{margin:1.4cm}}`;
+    @media print{.ps{max-width:none} @page{margin:1.4cm}}
+    ${sectionsCss({ title: accent, border: '#e5e7eb', label: '#6b7280', value: '#111827', fontSize: fs, pad: `0 0 ${pad * 2}px` })}`;
+  const xs = (pos: 'AFTER_DETAILS' | 'AFTER_TABLES' | 'BEFORE_SIGNATURE') => sectionsHtml(doc.extraSections, pos);
 
   const stamp = F.paidStamp && doc.payslip.status === 'PAID' ? '<div class="stamp">PAID</div>' : '';
   const body = `<div class="ps">
@@ -339,10 +358,13 @@ export function renderPayslipHtml(doc: PayslipDoc, opts: { embed?: boolean } = {
     ${B.headerNote ? `<div class="note">${esc(B.headerNote)}</div>` : ''}
     <div class="meta"><div>${employeeBlock}</div><div>${periodBlock}</div></div>
     <div class="body">
+      ${xs('AFTER_DETAILS')}
       ${daysBlock}
       ${L.columns === 2 ? `<div class="cols"><div>${earnTable}</div><div>${dedTable}</div></div>` : statementTable}
       ${employerTable}
+      ${doc.extraSections.some(x => x.position === 'AFTER_TABLES') ? `<div style="margin-top:${pad * 2}px">${xs('AFTER_TABLES')}</div>` : ''}
       <div class="net ${L.header === 'band' ? 'band' : ''}"><div><div class="lbl">Net pay</div>${F.amountInWords ? `<div class="words">${esc(doc.netInWords)}</div>` : ''}</div><div class="val">${fm(doc.totals.net)}</div></div>
+      ${doc.extraSections.some(x => x.position === 'BEFORE_SIGNATURE') ? `<div style="margin-top:${pad * 3}px">${xs('BEFORE_SIGNATURE')}</div>` : ''}
       ${B.showSignature ? `<div class="sig" style="justify-content:space-between"><span>${stamp}</span><div class="sigbox">${B.signatureUrl ? `<img src="${esc(B.signatureUrl)}" alt="">` : ''}${B.signatoryName ? `<b>${esc(B.signatoryName)}</b>` : ''}${esc(B.signatureLabel)}</div></div>` : stamp}
       ${B.footerNote ? `<div class="foot">${esc(B.footerNote)}</div>` : ''}
     </div>
@@ -361,6 +383,7 @@ export async function renderPayslipPdf(doc: PayslipDoc, into?: PDFKit.PDFDocumen
   if (doc.custom) {
     return renderCustomPayslipPdf(doc, doc.custom, { orientation: doc.custom.orientation, fontFamily: doc.custom.fontFamily }, into);
   }
+  await attachLogos([doc]);
   const own = !into;
   const pdf = into ?? new PDFDocument({ size: 'A4', margin: 40, info: { Title: doc.payslip.number, Author: doc.company.name } });
   const chunks: Buffer[] = [];
@@ -375,6 +398,7 @@ export async function renderPayslipBundlePdf(docs: PayslipDoc[]): Promise<Buffer
   const pdf = new PDFDocument({ size: 'A4', margin: 40, autoFirstPage: false, info: { Title: 'Payslips' } });
   const chunks: Buffer[] = [];
   pdf.on('data', c => chunks.push(c));
+  await attachLogos(docs.filter(d => !d.custom));
   for (const d of docs) {
     pdf.addPage();
     if (d.custom) {
@@ -393,6 +417,8 @@ function drawPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
     drawStandardPayslip(pdf, doc);
     return;
   }
+  if (doc.layout.key === 'GRID') { drawGridPayslip(pdf, doc); return; }
+  if (doc.layout.key === 'CLASSIC') { drawClassicPayslip(pdf, doc); return; }
   const { layout: L, fields: F, brand: B } = doc;
   const mono = L.header === 'plain';
   const primary = mono ? '#111827' : hex(B.primary);
@@ -410,12 +436,15 @@ function drawPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   if (L.header === 'boxed') pdf.save().lineWidth(1.5).strokeColor(primary).rect(left, y, width, headerH).stroke().restore();
   const textColor = L.header === 'band' ? '#ffffff' : '#111827';
   const subColor = L.header === 'band' ? '#e5e7eb' : '#6b7280';
-  const hx = left + 12;
-  pdf.font(bold).fontSize(fs + 6).fillColor(textColor).text(doc.company.name, hx, y + 12, { width: width * 0.6 });
+  // The logo sits left of the company name, as in the HTML (not on the monochrome layout).
+  const logoW = mono ? 0 : drawLogo(pdf, doc.company.logoImage, left + 10, y + 9, 40, 40);
+  const hx = left + 12 + (logoW ? logoW + 8 : 0);
+  const hw = width * 0.6 - (hx - left - 12);
+  pdf.font(bold).fontSize(fs + 6).fillColor(textColor).text(doc.company.name, hx, y + 12, { width: hw });
   let hy = pdf.y;
-  if (L.branchHeader && doc.company.branch) { pdf.font(bold).fontSize(fs).fillColor(L.header === 'band' ? '#ffffff' : accent).text(`${doc.company.branch} branch`, hx, hy, { width: width * 0.6 }); hy = pdf.y; }
+  if (L.branchHeader && doc.company.branch) { pdf.font(bold).fontSize(fs).fillColor(L.header === 'band' ? '#ffffff' : accent).text(`${doc.company.branch} branch`, hx, hy, { width: hw }); hy = pdf.y; }
   const addr = L.branchHeader && doc.company.branchAddress ? doc.company.branchAddress : doc.company.address;
-  if (addr) pdf.font(reg).fontSize(fs - 1).fillColor(subColor).text(addr.replace(/\n/g, ', '), hx, hy, { width: width * 0.6 });
+  if (addr) pdf.font(reg).fontSize(fs - 1).fillColor(subColor).text(addr.replace(/\n/g, ', '), hx, hy, { width: hw });
   pdf.font(bold).fontSize(fs + 4).fillColor(L.header === 'band' ? '#ffffff' : primary).text(B.title.toUpperCase(), left, y + 12, { width: width - 12, align: 'right' });
   pdf.font(reg).fontSize(fs).fillColor(textColor).text(doc.payslip.periodLabel, left, pdf.y + 1, { width: width - 12, align: 'right' });
   pdf.font('Courier').fontSize(fs - 1).fillColor(subColor).text(doc.payslip.number, left, pdf.y + 1, { width: width - 12, align: 'right' });
@@ -446,6 +475,7 @@ function drawPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   if (F.bankDetails) { kv(c1, 'Bank', [doc.employee.bankName, doc.employee.bankAccountMasked].filter(Boolean).join(' · ') || null); kv(c1, 'IFSC', doc.employee.bankIfsc); }
   if (F.statutoryIds) { kv(c1, 'PAN', doc.employee.pan); kv(c1, 'UAN', doc.employee.uan); kv(c1, 'ESI No.', doc.employee.esi); }
   if (F.ctc && doc.totals.ctcAnnual != null) kv(c1, 'Annual CTC', fm(doc.totals.ctcAnnual));
+  for (const x of doc.extraFields) kv(c1, x.label, x.value);
   kv(c2, 'Pay period', doc.payslip.periodLabel);
   kv(c2, 'Payslip no.', doc.payslip.number);
   if (doc.payslip.cycleName) kv(c2, 'Cycle', doc.payslip.cycleName);
@@ -453,6 +483,8 @@ function drawPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   y = Math.max(colY[c1.x], colY[c2.x]) + gap;
   pdf.save().lineWidth(0.5).strokeColor('#e5e7eb').moveTo(left, y).lineTo(right, y).stroke().restore();
   y += gap * 2;
+  const sectionStyle = { left, width, fontSize: fs, title: accent, border: '#e5e7eb', label: '#6b7280', value: '#111827', reg, bold, after: gap * 2 };
+  y = drawSectionsPdf(pdf, doc.extraSections, 'AFTER_DETAILS', { ...sectionStyle, y });
 
   // Days summary
   if (F.daysSummary && doc.days) {
@@ -525,6 +557,8 @@ function drawPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   if (F.employerContributions && doc.employerContributions.length) {
     y = table(left, width, 'Employer contributions (not part of net pay)', doc.employerContributions, 'Total', doc.totals.employer) + gap * 2;
   }
+  y = drawSectionsPdf(pdf, doc.extraSections, 'AFTER_TABLES', { ...sectionStyle, y });
+  if (y + 60 > pdf.page.height - pdf.page.margins.bottom) { pdf.addPage(); y = pdf.page.margins.top; }
 
   // Net pay
   const netH = 44;
@@ -535,6 +569,8 @@ function drawPayslip(pdf: PDFKit.PDFDocument, doc: PayslipDoc) {
   if (F.amountInWords) pdf.font(L.serif ? 'Times-Italic' : 'Helvetica-Oblique').fontSize(fs - 1).fillColor(L.header === 'band' ? '#ffffff' : '#4b5563').text(doc.netInWords, left + 8, y + 22, { width: width * 0.62 });
   pdf.font(bold).fontSize(fs + 10).fillColor(nc).text(fm(doc.totals.net), left, y + 10, { width: width - 8, align: 'right' });
   y += netH + gap * 3;
+  y = drawSectionsPdf(pdf, doc.extraSections, 'BEFORE_SIGNATURE', { ...sectionStyle, y });
+  if (y + 60 > pdf.page.height - pdf.page.margins.bottom) { pdf.addPage(); y = pdf.page.margins.top; }
 
   // PAID stamp sits bottom-left, opposite the signature, where nothing else prints
   if (F.paidStamp && doc.payslip.status === 'PAID') {

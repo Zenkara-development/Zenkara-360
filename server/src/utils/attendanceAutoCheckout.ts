@@ -24,6 +24,14 @@ import { sendPushToUser } from './webPush';
 export const MAX_USABLE_ACCURACY_M = 250;
 
 /**
+ * A session older than this is a forgotten check-out, not a running shift
+ * (same rule as check-in/out and the attendance engine). Heartbeats and
+ * nudges must never reach it: today's GPS fixes would otherwise land on
+ * yesterday's session and close it with today's time — a 24h+ "present" day.
+ */
+export const OPEN_SESSION_MS = 20 * 3_600_000;
+
+/**
  * Does this org collect location at all?
  *
  * Entry/exit events are only recorded when the org has actually opted into
@@ -70,7 +78,7 @@ export interface HeartbeatOutcome {
 export async function recordHeartbeat(orgId: string, userId: string, lat: number, lng: number, accuracy: number | undefined): Promise<HeartbeatOutcome> {
   const now = new Date();
   const session = await prisma.attendanceRecord.findFirst({
-    where: { userId, orgId, checkInAt: { not: null }, checkOutAt: null },
+    where: { userId, orgId, checkInAt: { not: null, gte: new Date(now.getTime() - OPEN_SESSION_MS) }, checkOutAt: null },
     orderBy: { checkInAt: 'desc' },
   });
   if (!session) return { open: false, inside: null, nearestDistanceMeters: null, outsideSince: null, minutesUntilAutoCheckout: null };
@@ -155,7 +163,7 @@ export async function sweepAutoCheckouts(now = new Date()): Promise<{ geofence: 
       const repeatBefore = new Date(now.getTime() - p.nudgeRepeatMinutes * 60_000);
       const rows = await prisma.attendanceRecord.findMany({
         where: {
-          orgId: p.orgId, checkOutAt: null, checkInAt: { not: null },
+          orgId: p.orgId, checkOutAt: null, checkInAt: { not: null, gte: new Date(now.getTime() - OPEN_SESSION_MS) },
           OR: [{ lastSeenAt: { lte: staleBefore } }, { lastSeenAt: null, checkInAt: { lte: staleBefore } }],
           AND: [{ OR: [{ lastNudgedAt: null }, { lastNudgedAt: { lte: repeatBefore } }] }],
         },

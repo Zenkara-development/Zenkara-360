@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 // ─── Face ID re-enrolment helpers (HR-005) ──────────────────────────────────
 //
 // The rule this file exists to enforce: an employee who already has an
@@ -74,24 +75,45 @@ export function assertValidDescriptors(descriptors: number[][]): void {
 /**
  * Who may review a Face ID re-enrolment.
  *
- * Org owners only. The permission engine has no narrower key that means
- * "may approve a biometric change", and the business rule names the Super
- * Admin specifically — so this is deliberately not widened to every manager
- * or HR user.
+ * The Super Admin, plus HR: the HR Manager role, or a custom role that holds
+ * hr.attendance.update across the whole organization. The built-in IT and
+ * Sales manager roles also hold that permission (for attendance), but they
+ * are not HR, so they are left out. Nobody but a Super Admin decides their own request
+ * (attendanceFace.controller.ts, assertNotOwnRequest).
  */
+/** Built-in manager roles that hold attendance rights for their own reasons but are not HR. */
+const NOT_HR_ROLES = ['IT_MANAGER', 'CRM_MANAGER'];
+
+const reviewerWhere: Prisma.UserWhereInput = {
+  OR: [
+    { role: 'SUPER_ADMIN' as any },
+    { roleRef: { is: { key: 'SUPER_ADMIN' } } },
+    // HR: the HR Manager role, or a custom role holding attendance rights across
+    // the organization, but not the built-in IT / Sales manager roles.
+    {
+      AND: [
+        { role: { notIn: NOT_HR_ROLES as any } },
+        { roleRef: { is: { key: { notIn: NOT_HR_ROLES }, permissions: { some: { permissionKey: 'hr.attendance.update', scope: 'ALL' as any } } } } },
+      ],
+    },
+  ],
+};
+
 export async function faceReviewerIds(orgId: string): Promise<string[]> {
   const rows = await prisma.user.findMany({
-    where: {
-      orgId,
-      isActive: true,
-      OR: [{ role: 'SUPER_ADMIN' as any }, { roleRef: { is: { key: 'SUPER_ADMIN' } } }],
-    },
+    where: { orgId, isActive: true, ...reviewerWhere },
     select: { id: true },
   });
   return rows.map(r => r.id);
 }
 
-/** Tells the org's Super Admins that a re-enrolment is waiting for them. */
+/** Whether this user may review Face ID re-enrolments (see faceReviewerIds). */
+export async function isFaceReviewer(userId: string, orgId: string): Promise<boolean> {
+  const n = await prisma.user.count({ where: { id: userId, orgId, isActive: true, ...reviewerWhere } });
+  return n > 0;
+}
+
+/** Tells the org's Super Admins and HR that a re-enrolment is waiting for them. */
 export async function notifyFaceReviewers(
   orgId: string,
   payload: { requestId: string; employeeName: string },

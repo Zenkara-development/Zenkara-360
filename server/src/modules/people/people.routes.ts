@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticate, requireRole, ALL_USERS, MANAGERS } from '../../middleware/authenticate';
+import { requireRoleOr } from '../../middleware/requireAccess';
 import * as c from './people.controller';
 
 const router = Router();
@@ -12,10 +13,12 @@ router.get('/',        requireRole(...ALL_USERS), c.list);
 router.get('/stats',   requireRole(...ALL_USERS), c.stats);
 
 // Adding people and managing their access is a manager action.
-router.post('/',                  requireRole(...MANAGERS), c.create);
-router.post('/:id/grant-login',   requireRole(...MANAGERS), c.grantLogin);
-router.post('/:id/revoke-login',  requireRole(...MANAGERS), c.revokeLogin);
-router.post('/:id/role',          requireRole(...MANAGERS), c.assignRole);
-router.post('/repair-unlinked',   requireRole(...MANAGERS), c.repairUnlinked);
+router.post('/',                  requireRoleOr(MANAGERS, 'hr.employee.create'), c.create);
+// People is the HR module: only HR and the Super Admin give, take away or
+// change logins here (an hr.* key, so IT / Sales managers don't pass by role).
+router.post('/:id/grant-login',   requireRoleOr(MANAGERS, 'hr.employee.update'), c.grantLogin);
+router.post('/:id/revoke-login',  requireRoleOr(MANAGERS, 'hr.employee.update'), c.revokeLogin);
+router.post('/:id/role',          requireRoleOr(MANAGERS, 'hr.employee.update'), c.assignRole);
+router.post('/repair-unlinked',   requireRoleOr(MANAGERS, 'hr.employee.update'), c.repairUnlinked);
 
 export { router as peopleRouter };

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { usePayrollAdmin } from '../../api/work';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
@@ -16,7 +17,6 @@ import { PayrollCyclesSection } from './payroll/PayrollCyclesSection';
 import { usePayrollCycles, type Line, type AttendanceBasis } from '../../api/payroll';
 import { useFormat } from '../../hooks/useFormat';
 
-const MANAGER_ROLES = ['SUPER_ADMIN', 'IT_MANAGER', 'CRM_MANAGER'];
 
 /** Shared with the payroll-run and payslip chips: paid is settled (green),
  *  anything else is still in flight (yellow). */
@@ -28,7 +28,7 @@ const MONTH_NAMES = ['', 'January', 'February', 'March', 'April', 'May', 'June',
 interface EmployeeRef { id: string; name: string; email: string; department?: string | null; avatarUrl?: string | null }
 
 interface Payslip {
-  id: string; payslipNumber: string; month: number; year: number;
+  id: string; payslipNumber: string; month: number; year: number; currency?: string;
   basic: string; hra: string; allowances: string; grossPay: string;
   pf: string; professionalTax: string; otherDeductions: string; totalDeductions: string; netPay: string;
   totalEarnings?: string | null; totalReimbursements?: string | null; employerContributions?: string | null;
@@ -134,6 +134,8 @@ function AttendanceBasisPanel({ payslip }: { payslip: Payslip }) {
       </div>
       {(a.lateCount ?? 0) > 0 && <p className="mt-1 text-fg-muted">{a.lateCount} late arrival{a.lateCount === 1 ? '' : 's'}{a.lateConversion?.extraLopDays ? ` → ${a.lateConversion.extraLopDays} LOP day${a.lateConversion.extraLopDays === 1 ? '' : 's'} (${a.lateConversion.note})` : ''}</p>}
       {(a.futureDaysAssumedPaid ?? 0) > 0 && <p className="mt-1 text-warning">{a.futureDaysAssumedPaid} future day{a.futureDaysAssumedPaid === 1 ? '' : 's'} assumed paid — recalculate once the period ends.</p>}
+      {a.lastWorkingDate && <p className="mt-1 text-fg-muted">Last working day {a.lastWorkingDate}{a.daysAfterLeaving ? ` — ${a.daysAfterLeaving} working day${a.daysAfterLeaving === 1 ? '' : 's'} after it unpaid` : ''}.</p>}
+      {(a.pendingLeaveDays ?? 0) > 0 && <p className="mt-1 text-warning">{a.pendingLeaveDays} day{a.pendingLeaveDays === 1 ? '' : 's'} of leave still pending — counted as unpaid until it's decided. Recalculate after.</p>}
       {(a.manualCorrections ?? 0) > 0 && <p className="mt-1 text-fg-subtle">{a.manualCorrections} manually corrected day{a.manualCorrections === 1 ? '' : 's'} included.</p>}
     </div>
   );
@@ -141,7 +143,7 @@ function AttendanceBasisPanel({ payslip }: { payslip: Payslip }) {
 
 function RunReviewModal({ runId, onClose }: { runId: string; onClose: () => void }) {
   const qc = useQueryClient();
-  const { money } = useFormat();
+  const { moneyIn } = useFormat();
   const [selected, setSelected] = useState<string | null>(null);
   const [adjust, setAdjust] = useState<{ code: string; amount: string } | null>(null);
   const [error, setError] = useState('');
@@ -163,6 +165,7 @@ function RunReviewModal({ runId, onClose }: { runId: string; onClose: () => void
 
   const isDraft = run?.status === 'DRAFT';
   const payslips = run?.payslips ?? [];
+  const money = (v: number | string | null | undefined) => moneyIn(v, payslips[0]?.currency);
   const current = payslips.find(p => p.id === selected) ?? null;
   const sum = (k: 'grossPay' | 'totalDeductions' | 'netPay') => payslips.reduce((s, p) => s + Number(p[k]), 0);
   const totalLop = payslips.reduce((s, p) => s + Number(p.lopDays ?? 0), 0);
@@ -303,7 +306,8 @@ function PayrollRunsSection() {
 // ─── My Payslips (everyone) ──────────────────────────────────────────────────
 
 function PayslipDetail({ payslip, onClose }: { payslip: Payslip; onClose: () => void }) {
-  const { money, date } = useFormat();
+  const { moneyIn, date } = useFormat();
+  const money = (v: number | string | null | undefined) => moneyIn(v, payslip.currency);
   return (
     <Modal open onClose={onClose} title={payslip.payslipNumber} subtitle={periodLabel({ ...payslip, payrollCycle: payslip.payrollRun?.payrollCycle })} icon={<FileText size={16} />}
       footer={<>
@@ -346,7 +350,8 @@ function PayslipTable({ rows, loading, showEmployee, onView, empty }: {
   rows: Payslip[]; loading: boolean; showEmployee: boolean;
   onView: (p: Payslip) => void; empty: React.ReactNode;
 }) {
-  const { money } = useFormat();
+  const { moneyIn } = useFormat();
+  const money = (v: number | string | null | undefined, p?: Payslip) => moneyIn(v, p?.currency);
   return (
     <Card padding="none" className="overflow-hidden">
       <DataTable<Payslip>
@@ -378,10 +383,10 @@ function PayslipTable({ rows, loading, showEmployee, onView, empty }: {
                   </span>
                 ),
               },
-          { key: 'basic', header: 'Basic Salary', cell: p => <span className="tabular-nums">{money(p.basic)}</span> },
-          { key: 'allow', header: 'Allowances', cell: p => <span className="tabular-nums">{money(Math.max(0, payslipTotals(p).earnings - Number(p.basic)))}</span> },
-          { key: 'ded', header: 'Deductions', cell: p => <span className="tabular-nums">{money(p.totalDeductions)}</span> },
-          { key: 'net', header: 'Net Pay', cell: p => <span className="font-bold text-fg tabular-nums">{money(p.netPay)}</span> },
+          { key: 'basic', header: 'Basic Salary', cell: p => <span className="tabular-nums">{money(p.basic, p)}</span> },
+          { key: 'allow', header: 'Allowances', cell: p => <span className="tabular-nums">{money(Math.max(0, payslipTotals(p).earnings - Number(p.basic)), p)}</span> },
+          { key: 'ded', header: 'Deductions', cell: p => <span className="tabular-nums">{money(p.totalDeductions, p)}</span> },
+          { key: 'net', header: 'Net Pay', cell: p => <span className="font-bold text-fg tabular-nums">{money(p.netPay, p)}</span> },
           {
             key: 'action', header: 'Action',
             cell: p => (
@@ -511,9 +516,10 @@ type PayrollTab = 'team' | 'me' | 'salaries' | 'components' | 'cycles' | 'runs' 
 
 export default function PayrollPage() {
   const { user } = useAuth();
-  const isManager = MANAGER_ROLES.includes(user?.role || '');
-  // Managers open on the team's pay slips, as in the reference layout.
-  const [tab, setTab] = useState<PayrollTab>(isManager ? 'team' : 'me');
+  const isManager = usePayrollAdmin(user?.role, 'hr.payslip.read');
+  // Payroll admins open on everyone's pay slips; everyone else on their own.
+  const [chosen, setTab] = useState<PayrollTab | null>(null);
+  const tab: PayrollTab = chosen ?? (isManager ? 'team' : 'me');
   const header = tab === 'team'
     ? { title: 'Monthly Pay Slips', subtitle: 'View and download monthly salary slips for your team.' }
     : tab === 'me'

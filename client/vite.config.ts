@@ -8,8 +8,7 @@ import { VitePWA } from 'vite-plugin-pwa';
  * Vite bakes the base path into every asset URL, so it cannot be decided at
  * runtime — one build serves one base. Two targets need different values:
  *
- *   web (root-hosted):  unset                     -> https://<your-domain>/
- *   web (path-hosted):  VITE_BASE_PATH=/sub/      -> https://<host>/sub
+ *   web (path-hosted):  VITE_BASE_PATH=/zenkara/  -> app.zenkara.in/zenkara
  *   Capacitor (APK):    unset                     -> served at http://localhost
  *
  * Hardcoding '/zenkara/' would break the native build, whose WebView always
@@ -37,8 +36,8 @@ export default defineConfig({
       injectRegister: 'auto',
       includeAssets: ['favicon.svg', 'logo.svg', 'apple-touch-icon.png'],
       manifest: {
-        name: 'CRM & IT Desk',
-        short_name: 'CRM & IT Desk',
+        name: 'Zenkara 360',
+        short_name: 'Zenkara 360',
         description: 'CRM, IT help desk, HR and attendance in one place',
         theme_color: '#0f172a',
         background_color: '#0f172a',

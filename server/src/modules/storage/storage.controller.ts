@@ -1,6 +1,6 @@
 import { Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import { signState, verifyState } from '../../utils/tokens';
 import { prisma } from '../../utils/prisma';
 import { AuthRequest } from '../../middleware/authenticate';
 import { AppError } from '../../middleware/errorHandler';
@@ -120,11 +120,7 @@ export async function connectGoogleDrive(req: AuthRequest, res: Response, next: 
     if (!googleDrive.isGoogleDriveConfigured()) {
       throw new AppError(400, 'Google Drive isn’t configured on this deployment yet (missing GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET).');
     }
-    const state = jwt.sign(
-      { orgId: req.user!.orgId, userId: req.user!.id } as OAuthState,
-      process.env.JWT_SECRET!,
-      { expiresIn: '10m' },
-    );
+    const state = signState('storage_state', { orgId: req.user!.orgId, userId: req.user!.id } as OAuthState);
     const url = googleDrive.getGoogleAuthUrl(REDIRECT_URI, state);
     res.json({ url });
   } catch (err) { next(err); }
@@ -145,7 +141,7 @@ export async function googleCallback(req: AuthRequest, res: Response, next: Next
 
     let payload: OAuthState;
     try {
-      payload = jwt.verify(state, process.env.JWT_SECRET!) as OAuthState;
+      payload = verifyState<OAuthState>('storage_state', state);
     } catch {
       throw new AppError(400, 'This connection link has expired or is invalid — try connecting again from Settings.');
     }

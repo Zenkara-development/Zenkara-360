@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CRM & IT Desk</title>
+    <title>Zenkara 360</title>
 
     <!-- PWA / installable app metadata -->
     <meta name="theme-color" content="#0f172a" />
@@ -29,12 +29,12 @@
       (function () {
         try {
           var d = document.documentElement;
-          var themes = ['sky', 'minimal', 'modern', 'classic', 'friendly'];
+          var themes = ['minimal', 'modern', 'classic', 'friendly'];
           var fonts = ['inter', 'jakarta', 'dm', 'nunito'];
-          var theme = localStorage.getItem('ui-theme-v2');
-          var font = localStorage.getItem('ui-font-v2');
-          d.setAttribute('data-theme', themes.indexOf(theme) > -1 ? theme : 'sky');
-          d.setAttribute('data-font', fonts.indexOf(font) > -1 ? font : 'jakarta');
+          var theme = localStorage.getItem('ui-theme');
+          var font = localStorage.getItem('ui-font');
+          d.setAttribute('data-theme', themes.indexOf(theme) > -1 ? theme : 'minimal');
+          d.setAttribute('data-font', fonts.indexOf(font) > -1 ? font : 'inter');
           var stored = localStorage.getItem('ui-dark');
           var dark = stored !== null
             ? stored === 'true'

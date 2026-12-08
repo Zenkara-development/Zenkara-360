@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticate, requireRole, ALL_USERS, MANAGERS, ADMIN } from '../../middleware/authenticate';
+import { requireRoleOr } from '../../middleware/requireAccess';
 import * as c from './permissions.controller';
 
 const router = Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.get('/me', requireRole(...ALL_USERS), c.myPermissions);
 
 router.get('/catalog', requireRole(...MANAGERS), c.listPermissions);
-router.get('/roles',   requireRole(...MANAGERS), c.listRoles);
+router.get('/roles',   requireRoleOr(MANAGERS, 'core.role.read'), c.listRoles);
 
 // Editing roles is admin-only, and assertNoEscalation() inside each handler
 // stops an admin minting a role above their own rank.

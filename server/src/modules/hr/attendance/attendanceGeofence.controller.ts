@@ -9,6 +9,10 @@ import { recordTransition, lastGeofenceEvent, isUsableAccuracy, type GeofenceEve
 import { locationTrackingEnabled } from '../../../utils/attendanceAutoCheckout';
 import { getOrCreateAttendancePolicy } from '../../../utils/faceVerification';
 import { geocode } from '../../../utils/geocoding';
+import { isOrgWide } from '../../../middleware/requireAccess';
+import { getPermCtx } from '../../../utils/permissions';
+import { todayIn, orgTimezone, parseDateOnly } from '../../../utils/attendanceRegister';
+import { sumWorkedMinutes, isInsideOffice } from '../../../utils/attendanceVerification';
 
 /**
  * Geofence endpoints that sit around the office boundaries:
@@ -203,39 +207,35 @@ export async function reportMyLocation(req: AuthRequest, res: Response, next: Ne
 
 // ─── Manager / team lead: the office's entry/exit history ───────────────────
 
-/** Roles that may review every employee's movements in the organisation. */
-const REVIEW_ROLES = new Set(['SUPER_ADMIN', 'IT_MANAGER', 'CRM_MANAGER']);
-
 /**
  * Who may look at movement history, and whose movements?
  *
- *   • A manager (org owner, IT manager, sales manager) may review anybody
+ *   • HR and the Super Admin (attendance read org-wide) may review anybody
  *     in their organisation.
- *   • A team lead may review the people in their own team — no more. The
- *     team lead is an Employee row, so the caller's login is matched
- *     through it.
+ *   • Anyone else — a team lead, or an IT / Sales manager — may review the
+ *     people in their own team and the people who report to them, no more.
  *
  * Returns the user ids the caller is allowed to see, or null for "everybody
  * in the organisation".
  */
-async function reviewScope(
-  orgId: string,
-  userId: string,
-  role: string,
-): Promise<string[] | null> {
-  if (REVIEW_ROLES.has(role)) return null;
+async function reviewScope(req: AuthRequest): Promise<string[] | null> {
+  if (await isOrgWide(req, 'hr.attendance.read')) return null;
+  const orgId = req.user!.orgId;
+  const userId = req.user!.id;
+  const { reportUserIds } = await getPermCtx(req.user!);
 
   const teams = await prisma.team.findMany({
     where: { orgId, lead: { userId } },
     select: { id: true },
   });
-  if (!teams.length) return [];
-
-  const members = await prisma.teamMember.findMany({
-    where: { teamId: { in: teams.map(t => t.id) } },
-    select: { employee: { select: { userId: true } } },
-  });
-  return [...new Set(members.map(m => m.employee.userId).filter((v): v is string => !!v))];
+  const members = teams.length
+    ? await prisma.teamMember.findMany({
+        where: { teamId: { in: teams.map(t => t.id) } },
+        select: { employee: { select: { userId: true } } },
+      })
+    : [];
+  const ids = [...members.map(m => m.employee.userId), ...reportUserIds].filter((v): v is string => !!v && v !== userId);
+  return [...new Set(ids)];
 }
 
 /**
@@ -254,7 +254,7 @@ export async function officeEvents(req: AuthRequest, res: Response, next: NextFu
     });
     if (!office) throw new AppError(404, 'Office location not found');
 
-    const scope = await reviewScope(orgId, req.user!.id, req.user!.role);
+    const scope = await reviewScope(req);
     if (scope && scope.length === 0) {
       throw new AppError(403, 'Only managers and team leads can review office entry and exit history.');
     }
@@ -312,7 +312,7 @@ export async function officePresence(req: AuthRequest, res: Response, next: Next
     const latest = new Map<string, (typeof sessions)[number]>();
     for (const s of sessions) if (!latest.has(s.userId)) latest.set(s.userId, s);
 
-    const scope = await reviewScope(orgId, req.user!.id, req.user!.role);
+    const scope = await reviewScope(req);
     if (scope && scope.length === 0) {
       throw new AppError(403, 'Only managers and team leads can see who is inside an office.');
     }
@@ -333,10 +333,11 @@ export async function officePresence(req: AuthRequest, res: Response, next: Next
           const d = distanceFromOffice(o, { lat, lng });
           if (!best || d < best.d) best = { d, name: o.name };
         }
-        if (best) {
-          distanceMeters = Math.round(best.d);
-          if (best.d === 0) insideOffice = best.name;
-        }
+        if (best) distanceMeters = Math.round(best.d);
+        // distanceFromOffice() is centre distance for a circle (only a polygon
+        // reports 0 inside), so ask isInsideOffice() which office holds the point.
+        insideOffice = offices.find(o => isInsideOffice(o, { lat, lng }))?.name ?? null;
+        if (insideOffice) distanceMeters = 0;
       }
       return {
         user: s.user,
@@ -383,5 +384,150 @@ export async function searchAddress(req: AuthRequest, res: Response, next: NextF
     if (q.length < 3) throw new AppError(400, 'Type at least three characters to search.');
     const results = await geocode(q);
     res.json({ query: q, results });
+  } catch (err) { next(err); }
+}
+
+// ─── Office attendance map (HR / admin / managers) ──────────────────────────
+
+type OfficeMapStatus = 'PRESENT' | 'ELSEWHERE' | 'ON_LEAVE' | 'ABSENT';
+
+/**
+ * GET /hr/attendance/office-map?officeId=<id|all>&date=YYYY-MM-DD
+ *
+ * Who was at an office on a day, for the attendance map:
+ *   - people assigned to the office (their HR location is the office's location),
+ *   - plus anyone whose check-in point fell inside it (visiting from another office).
+ * Each person is PRESENT (checked in at this office, or checked in with no
+ * location recorded), ELSEWHERE (checked in somewhere else), ON_LEAVE (approved
+ * leave that day) or ABSENT (none of those). People who checked in carry the
+ * point where they last checked in, so they can be drawn on the map.
+ *
+ * Uses the check-in position every check-in already records, so it works
+ * whether or not live location sharing is switched on. HR and admins see
+ * everyone; a manager or team lead sees the people below them.
+ */
+export async function officeMap(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const orgId = req.user!.orgId;
+    let only: string[] | null = null;
+    if (!(await isOrgWide(req, 'hr.attendance.read'))) {
+      only = (await getPermCtx(req.user!)).reportUserIds;
+      if (only.length === 0) throw new AppError(403, 'Only HR, admins and managers with a team can see the office map');
+    }
+
+    const q = req.query as Record<string, string>;
+    const date = q.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date) ? parseDateOnly(q.date) : todayIn(await orgTimezone(orgId));
+
+    const offices = await prisma.officeLocation.findMany({
+      where: { orgId, isActive: true },
+      select: {
+        id: true, name: true, latitude: true, longitude: true, radiusMeters: true, allowedIps: true,
+        geofenceType: true, polygon: true, locationId: true, location: { select: { name: true } },
+      },
+      orderBy: { name: 'asc' },
+    });
+    const selected = q.officeId && q.officeId !== 'all' ? offices.find(o => o.id === q.officeId) : null;
+    if (q.officeId && q.officeId !== 'all' && !selected) throw new AppError(404, 'Office not found');
+
+    // Everyone with a login who could be on the map.
+    const employees = await prisma.employee.findMany({
+      where: {
+        orgId, userId: { not: null, ...(only ? { in: only } : {}) },
+        user: { isActive: true },
+        employmentStatus: { not: 'EXITED' },
+      },
+      select: {
+        id: true, userId: true, displayName: true, employeeCode: true, designation: true, workEmail: true, phone: true,
+        photoUrl: true, locationId: true,
+        department: { select: { name: true } },
+        user: { select: { email: true, avatarUrl: true } },
+      },
+      orderBy: { displayName: 'asc' },
+    });
+    const userIds = employees.map(e => e.userId!);
+
+    const [records, leaves] = await Promise.all([
+      prisma.attendanceRecord.findMany({
+        where: { orgId, date, userId: { in: userIds } },
+        orderBy: { checkInAt: 'asc' },
+        select: {
+          userId: true, checkInAt: true, checkOutAt: true, checkInLat: true, checkInLng: true,
+          lastSeenAt: true, lastSeenLat: true, lastSeenLng: true,
+        },
+      }),
+      prisma.leaveRequest.findMany({
+        where: { orgId, status: 'APPROVED', userId: { in: userIds }, startDate: { lte: date }, endDate: { gte: date } },
+        select: { userId: true, halfDay: true, leaveType: { select: { name: true } } },
+      }),
+    ]);
+    const sessionsBy = new Map<string, typeof records>();
+    for (const r of records) { const l = sessionsBy.get(r.userId) ?? []; l.push(r); sessionsBy.set(r.userId, l); }
+    const leaveBy = new Map(leaves.map(l => [l.userId, l]));
+
+    // The office a point is inside, if any.
+    const officeAt = (lat: number, lng: number) => offices.find(o => isInsideOffice(o, { lat, lng })) ?? null;
+    const officeOfLocation = new Map<string, (typeof offices)[number]>();
+    for (const o of offices) if (o.locationId && !officeOfLocation.has(o.locationId)) officeOfLocation.set(o.locationId, o);
+
+    const people = employees.map(e => {
+      const sessions = sessionsBy.get(e.userId!) ?? [];
+      const first = sessions.find(s => s.checkInAt) ?? null;
+      const last = sessions[sessions.length - 1] ?? null;
+      // Where they last checked in (the most recent session with a position).
+      const located = [...sessions].reverse().find(s => s.checkInLat != null && s.checkInLng != null) ?? null;
+      const lat = located?.checkInLat ?? null;
+      const lng = located?.checkInLng ?? null;
+      const at = lat != null && lng != null ? officeAt(lat, lng) : null;
+      const assigned = e.locationId ? officeOfLocation.get(e.locationId) ?? null : null;
+      const leave = leaveBy.get(e.userId!);
+
+      let status: OfficeMapStatus;
+      if (first) {
+        if (selected) status = at ? (at.id === selected.id ? 'PRESENT' : 'ELSEWHERE') : (lat == null ? 'PRESENT' : 'ELSEWHERE');
+        else status = 'PRESENT';
+      } else status = leave ? 'ON_LEAVE' : 'ABSENT';
+
+      return {
+        userId: e.userId!,
+        employeeId: e.id,
+        name: e.displayName,
+        employeeCode: e.employeeCode,
+        designation: e.designation,
+        department: e.department?.name ?? null,
+        email: e.workEmail || e.user?.email || null,
+        phone: e.phone,
+        avatarUrl: e.photoUrl || e.user?.avatarUrl || null,
+        assignedOffice: assigned ? { id: assigned.id, name: assigned.name } : null,
+        status,
+        checkInAt: first?.checkInAt ?? null,
+        checkOutAt: last?.checkOutAt ?? null,
+        checkedInNow: !!(last?.checkInAt && !last.checkOutAt),
+        totalMinutes: sessions.length ? sumWorkedMinutes(sessions as any) : 0,
+        sessions: sessions.length,
+        lat, lng,
+        atOffice: at ? { id: at.id, name: at.name } : null,
+        leaveType: leave ? `${leave.leaveType.name}${leave.halfDay ? ' (half day)' : ''}` : null,
+      };
+    });
+
+    // Which people belong on this office's map.
+    const visible = selected
+      ? people.filter(p => p.assignedOffice?.id === selected.id || p.atOffice?.id === selected.id)
+      : people;
+
+    const count = (s: OfficeMapStatus) => visible.filter(p => p.status === s).length;
+    res.json({
+      date: date.toISOString().slice(0, 10),
+      officeId: selected?.id ?? 'all',
+      offices: offices.map(o => ({
+        id: o.id, name: o.name, latitude: o.latitude, longitude: o.longitude, radiusMeters: o.radiusMeters,
+        geofenceType: o.geofenceType, polygon: o.polygon, locationName: o.location?.name ?? null,
+        assigned: people.filter(p => p.assignedOffice?.id === o.id).length,
+      })),
+      people: visible,
+      counts: { total: visible.length, present: count('PRESENT'), elsewhere: count('ELSEWHERE'), onLeave: count('ON_LEAVE'), absent: count('ABSENT') },
+      // People with no office assigned are only on the "All offices" view.
+      unassigned: people.filter(p => !p.assignedOffice).length,
+    });
   } catch (err) { next(err); }
 }

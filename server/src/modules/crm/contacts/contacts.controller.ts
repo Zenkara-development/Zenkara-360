@@ -1,7 +1,9 @@
 import { Response, NextFunction } from 'express';
+import { assertRefsInOrg } from '../../../utils/entityAccess';
 import { runAiRules } from '../../../utils/ai-rules';
 import { z } from 'zod';
 import { prisma } from '../../../utils/prisma';
+import { recordScope } from '../../../utils/recordScope';
 import { AuthRequest } from '../../../middleware/authenticate';
 import { AppError } from '../../../middleware/errorHandler';
 import { parsePagination, paginate } from '../../../utils/pagination';
@@ -35,7 +37,7 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction) 
     const orgId = req.user!.orgId;
     const { search, accountId, tagId } = req.query as Record<string, string>;
     const pag = parsePagination(req);
-    const where: any = { orgId };
+    const where: any = { orgId, AND: [await recordScope(req.user!, 'contact')] };
     if (search) where.OR = [{ name: { contains: search, mode: 'insensitive' } }, { email: { contains: search, mode: 'insensitive' } }];
     if (accountId) where.accountId = accountId;
     // ?tagId=a,b narrows to records carrying every listed tag. Merged
@@ -54,6 +56,7 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction) 
 export async function create(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const data = Schema.parse(req.body);
+    await assertRefsInOrg(req.user!.orgId, data as Record<string, unknown>, ['accountId']);
     const contact = await prisma.contact.create({ data: { ...data, orgId: req.user!.orgId, ownerId: req.user!.id }, include });
     logAction(req.user!.id, 'CREATE', 'Contact', contact.id, { name: contact.name, email: contact.email });
     res.status(201).json(contact);
@@ -63,7 +66,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
 export async function getOne(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const contact = await prisma.contact.findFirst({
-      where: { id: req.params.id, orgId: req.user!.orgId },
+      where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'contact')] },
       include: {
         account: { select: { id: true, name: true } },
         owner: { select: { id: true, name: true } },
@@ -86,7 +89,8 @@ export async function getOne(req: AuthRequest, res: Response, next: NextFunction
 export async function update(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const data = Schema.partial().parse(req.body);
-    const contact = await prisma.contact.updateMany({ where: { id: req.params.id, orgId: req.user!.orgId }, data });
+    await assertRefsInOrg(req.user!.orgId, data as Record<string, unknown>, ['accountId']);
+    const contact = await prisma.contact.updateMany({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'contact', 'update')] }, data });
     if (contact.count === 0) throw new AppError(404, 'Contact not found');
     const updated = await prisma.contact.findUnique({ where: { id: req.params.id }, include });
     logAction(req.user!.id, 'UPDATE', 'Contact', req.params.id, data as Record<string, unknown>);
@@ -97,7 +101,7 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
 
 export async function remove(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { count } = await prisma.contact.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId } });
+    const { count } = await prisma.contact.deleteMany({ where: { id: req.params.id, orgId: req.user!.orgId, AND: [await recordScope(req.user!, 'contact', 'delete')] } });
     // Comments, attachments and tasks hang off this record by a loose
     // entityType/entityId pair, so the database cannot cascade them.
     if (count) await purgeEntityChildren('CONTACT', req.params.id, req.user!.orgId);

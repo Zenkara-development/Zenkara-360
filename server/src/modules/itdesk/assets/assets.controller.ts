@@ -81,7 +81,8 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
       purchaseDate: data.purchaseDate ? new Date(data.purchaseDate) : data.purchaseDate === null ? null : undefined,
       assignedTo: data.assignedTo ?? undefined,
     }});
-    const asset = await prisma.asset.findUnique({ where: { id: req.params.id }, include });
+    const asset = await prisma.asset.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId }, include });
+    if (!asset) throw new AppError(404, 'Asset not found');
     res.json(asset);
   } catch (err) { next(err); }
 }

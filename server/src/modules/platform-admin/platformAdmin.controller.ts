@@ -2,7 +2,7 @@ import { testConnection } from '../../utils/s3Storage';
 import { Response, NextFunction, Request } from 'express';
 import { z } from 'zod';
 import { optionalField, optionalText, emailField } from '../../utils/zodHelpers';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from '../../utils/password';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../utils/prisma';
 import { normaliseModules, getPricingConfig, savePricingOverride, DEFAULT_PRICING, PricingOverride } from '../../utils/pricing';
@@ -13,6 +13,14 @@ import { getSendCounts, getSendCountsForOrgs } from '../../utils/usageTracking';
 import { getPlatformStorageConfig, getPlatformSettingsForAdmin, upsertPlatformSettings } from '../../utils/platformSettings';
 import { PLANS } from '../../utils/stripe';
 import { secretsMatch } from '../../utils/crypto';
+import { logAction } from '../../utils/auditLog';
+import { PRODUCTS, FEATURE_KEYS, normaliseProducts, normaliseFeatures, invalidateOrgProducts } from '../../utils/orgProducts';
+import { invalidatePermCtx } from '../../utils/permissions';
+import { ensureEmployeeForUser } from '../../utils/employeeProvisioning';
+import { invalidateOrgStatus } from '../../utils/orgStatus';
+import {
+  createOrgWithAdmin, decideSignupRequest, issueSetPasswordLink, mailAdminWelcome, unusablePasswordHash,
+} from '../../utils/orgProvisioning';
 
 const GB = 1024 * 1024 * 1024;
 /** Quota computed inline from the plan (same numbers licensing.ts's getStorageQuotaBytes uses) rather than
@@ -52,7 +60,7 @@ export async function bootstrap(req: Request, res: Response, next: NextFunction)
     }
 
     const { email, password, name } = BootstrapSchema.parse(req.body);
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await hashPassword(password);
 
     const user = await prisma.user.upsert({
       where: { email },
@@ -81,6 +89,7 @@ export async function listOrgs(_req: AuthRequest, res: Response, next: NextFunct
         whatsAppConfig: { select: { phoneNumber: true, notifyNumber: true } },
         storageConfig: { select: { provider: true, connectedEmail: true } },
         _count: { select: { users: true, contacts: true, tickets: true } },
+        users: { where: { role: 'SUPER_ADMIN' }, select: { name: true, email: true, isActive: true }, orderBy: { createdAt: 'asc' } },
       },
     });
 
@@ -102,6 +111,12 @@ export async function listOrgs(_req: AuthRequest, res: Response, next: NextFunct
         name: o.name,
         slug: o.slug,
         plan,
+        status: o.status,
+        enabledProducts: normaliseProducts(o.enabledProducts),
+        disabledFeatures: normaliseFeatures(o.disabledFeatures),
+        suspendedAt: o.suspendedAt,
+        suspendedReason: o.suspendedReason,
+        admins: o.users,
         createdAt: o.createdAt,
         subscription: o.subscription
           ? {
@@ -168,7 +183,7 @@ export async function getOrg(req: AuthRequest, res: Response, next: NextFunction
         whatsAppConfig: { select: { phoneNumber: true, notifyNumber: true, createdAt: true } },
         storageConfig: { select: { provider: true, connectedEmail: true, rootFolderId: true, updatedAt: true } },
         users: {
-          select: { id: true, name: true, email: true, role: true, isActive: true, createdAt: true },
+          select: { id: true, name: true, email: true, role: true, isActive: true, createdAt: true, roleRef: { select: { id: true, name: true } } },
           orderBy: { createdAt: 'asc' },
         },
         _count: { select: { contacts: true, tickets: true, deals: true } },
@@ -193,9 +208,18 @@ export async function getOrg(req: AuthRequest, res: Response, next: NextFunction
       }),
     ]);
 
+    // Roles a user in this org can be given: the built-in ones plus the org's own.
+    const roles = await prisma.role.findMany({
+      where: { isActive: true, OR: [{ orgId: null }, { orgId: org.id }] },
+      select: { id: true, key: true, name: true, isSystem: true, legacyRole: true, orgId: true },
+      orderBy: [{ rank: 'asc' }, { name: 'asc' }],
+    });
     res.json({
       ...org,
+      roles,
       plan: org.subscription?.plan ?? 'FREE',
+      enabledProducts: normaliseProducts(org.enabledProducts),
+      disabledFeatures: normaliseFeatures(org.disabledFeatures),
       storageLicense: { quotaBytes, usedBytes },
       sendCounts,
       aiUsage: {
@@ -217,6 +241,39 @@ export async function updateOrg(req: AuthRequest, res: Response, next: NextFunct
     const data = UpdateOrgSchema.parse(req.body);
     const org = await prisma.organization.update({ where: { id: req.params.id }, data });
     res.json(org);
+  } catch (err) { next(err); }
+}
+
+const UpdateProductsSchema = z.object({
+  products: z.array(z.enum(PRODUCTS)).min(1, 'Keep at least one product switched on'),
+  /** Single features switched off (FEATURES keys). Left out = unchanged. */
+  disabledFeatures: z.array(z.string()).optional(),
+});
+
+/**
+ * PUT /platform/orgs/:id/products — which products (CRM, IT Desk, HR,
+ * Payroll) this org may use, and which single features inside them (or
+ * workspace tools such as Chat) are switched off. Payroll needs HR. Switching
+ * something off hides it and refuses its API; no data is deleted.
+ */
+export async function updateProducts(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { products, disabledFeatures } = UpdateProductsSchema.parse(req.body);
+    if (products.includes('PAYROLL') && !products.includes('HR')) throw new AppError(400, 'Payroll needs HR switched on');
+    const unknown = (disabledFeatures ?? []).filter(k => !FEATURE_KEYS.includes(k));
+    if (unknown.length) throw new AppError(400, `Unknown feature: ${unknown.join(', ')}`);
+    const org = await findOrg(req.params.id);
+    const before = await prisma.organization.findUnique({ where: { id: org.id }, select: { enabledProducts: true, disabledFeatures: true } });
+    const nextProducts = normaliseProducts(products);
+    const nextDisabled = disabledFeatures ? normaliseFeatures(disabledFeatures) : normaliseFeatures(before?.disabledFeatures ?? []);
+    await prisma.organization.update({ where: { id: org.id }, data: { enabledProducts: nextProducts, disabledFeatures: nextDisabled } });
+    invalidateOrgProducts(org.id);
+    logAction(req.user!.id, 'UPDATE', 'Organization', org.id, {
+      action: 'PRODUCTS',
+      before: before ? { products: normaliseProducts(before.enabledProducts), disabledFeatures: normaliseFeatures(before.disabledFeatures) } : null,
+      after: { products: nextProducts, disabledFeatures: nextDisabled },
+    });
+    res.json({ id: org.id, enabledProducts: nextProducts, disabledFeatures: nextDisabled });
   } catch (err) { next(err); }
 }
 
@@ -439,5 +496,245 @@ export async function resetPricing(_req: AuthRequest, res: Response, next: NextF
     invalidatePricingCache();
     invalidateLicenseCache();
     res.json({ effective: DEFAULT_PRICING, defaults: DEFAULT_PRICING, hasOverride: false, updatedAt: null });
+  } catch (err) { next(err); }
+}
+
+// ─── Organization lifecycle ──────────────────────────────────────────────────
+//
+// The platform admin's side of "who runs which organization":
+//   signup requests → approve / reject in the console (same code as the email link)
+//   create an organization directly, with its first admin
+//   suspend / reactivate an organization (enforced in middleware/authenticate.ts)
+//   manage each organization's admins and logins
+// Every action is written to the audit log under the platform admin's id.
+
+const SIGNUP_STATUSES = ['PENDING', 'APPROVED', 'REJECTED'] as const;
+
+/** GET /platform/signup-requests?status=PENDING|APPROVED|REJECTED|ALL */
+export async function listSignupRequests(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const status = String(req.query.status || 'PENDING').toUpperCase();
+    const where = (SIGNUP_STATUSES as readonly string[]).includes(status) ? { status } : {};
+    const [rows, pending] = await Promise.all([
+      prisma.orgSignupRequest.findMany({
+        where, orderBy: { createdAt: 'desc' }, take: 200,
+        // Never the password hash or the approval token.
+        select: { id: true, organizationName: true, name: true, email: true, status: true, createdAt: true, decidedAt: true },
+      }),
+      prisma.orgSignupRequest.count({ where: { status: 'PENDING' } }),
+    ]);
+    res.json({ data: rows, pending });
+  } catch (err) { next(err); }
+}
+
+/** POST /platform/signup-requests/:id/decide  { action: 'approve' | 'reject' } */
+export async function decideSignup(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { action } = z.object({ action: z.enum(['approve', 'reject']) }).parse(req.body);
+    const result = await decideSignupRequest(req.params.id, action);
+    logAction(req.user!.id, 'UPDATE', 'OrgSignupRequest', req.params.id, { action, orgId: result.status === 'APPROVED' ? result.org.id : undefined });
+    res.json(result.status === 'APPROVED' ? { status: result.status, org: result.org } : { status: result.status });
+  } catch (err) { next(err); }
+}
+
+const CreateOrgSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  adminName: z.string().trim().min(2).max(120),
+  adminEmail: emailField(),
+  plan: z.enum(['FREE', 'PRO', 'ENTERPRISE', 'CUSTOM']).default('FREE'),
+  seats: z.number().int().positive().max(100_000).default(5),
+  timezone: z.string().trim().min(1).max(64).optional(),
+  currency: z.string().trim().length(3).toUpperCase().optional(),
+  /** Products to switch on; all of them when left out. */
+  products: z.array(z.enum(PRODUCTS)).min(1, 'Pick at least one product').optional(),
+});
+
+/**
+ * POST /platform/orgs — create an organization and its first admin without a
+ * signup request. The admin gets a 7-day set-password link by email; the link
+ * is also returned so the platform admin can pass it on if mail isn't set up.
+ */
+export async function createOrg(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const data = CreateOrgSchema.parse(req.body);
+    if (data.products && data.products.includes('PAYROLL') && !data.products.includes('HR')) throw new AppError(400, 'Payroll needs HR switched on');
+    if (data.timezone) {
+      try { new Intl.DateTimeFormat('en', { timeZone: data.timezone }); } catch { throw new AppError(400, 'Unknown time zone'); }
+    }
+    const { user, org } = await createOrgWithAdmin({
+      orgName: data.name, adminName: data.adminName, adminEmail: data.adminEmail,
+      passwordHash: await unusablePasswordHash(), timezone: data.timezone, currency: data.currency,
+    });
+    await prisma.subscription.upsert({
+      where: { orgId: org.id },
+      create: { orgId: org.id, plan: data.plan, status: 'active', seats: data.seats },
+      update: { plan: data.plan, seats: data.seats },
+    });
+    if (data.products) {
+      await prisma.organization.update({ where: { id: org.id }, data: { enabledProducts: normaliseProducts(data.products) } });
+    }
+    invalidateLicenseCache(org.id);
+    const setPasswordLink = await issueSetPasswordLink(user.id);
+    mailAdminWelcome(user.email, user.name, org.name, setPasswordLink, org.id);
+    logAction(req.user!.id, 'CREATE', 'Organization', org.id, { name: org.name, admin: user.email, plan: data.plan, seats: data.seats, products: data.products ? normaliseProducts(data.products) : [...PRODUCTS] });
+    res.status(201).json({ org: { id: org.id, name: org.name, slug: org.slug }, admin: user, setPasswordLink });
+  } catch (err) { next(err); }
+}
+
+async function findOrg(id: string) {
+  const org = await prisma.organization.findUnique({ where: { id }, select: { id: true, name: true, status: true } });
+  if (!org) throw new AppError(404, 'Organization not found');
+  return org;
+}
+
+/** POST /platform/orgs/:id/suspend  { reason } — everyone in the org is signed out and refused until reactivated. */
+export async function suspendOrg(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { reason } = z.object({ reason: z.string().trim().min(3, 'Give a reason (at least 3 characters)').max(300) }).parse(req.body);
+    const org = await findOrg(req.params.id);
+    if (org.status === 'SUSPENDED') throw new AppError(409, 'This organization is already suspended');
+    const [updated, revoked] = await prisma.$transaction([
+      prisma.organization.update({ where: { id: org.id }, data: { status: 'SUSPENDED', suspendedAt: new Date(), suspendedReason: reason } }),
+      // Kill every session; access tokens still in flight are refused by authenticate().
+      prisma.refreshToken.deleteMany({ where: { user: { orgId: org.id } } }),
+    ]);
+    invalidateOrgStatus(org.id);
+    logAction(req.user!.id, 'UPDATE', 'Organization', org.id, { action: 'SUSPEND', reason, sessionsRevoked: revoked.count });
+    res.json({ id: updated.id, status: updated.status, suspendedAt: updated.suspendedAt, suspendedReason: updated.suspendedReason, sessionsRevoked: revoked.count });
+  } catch (err) { next(err); }
+}
+
+/** POST /platform/orgs/:id/reactivate */
+export async function reactivateOrg(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const org = await findOrg(req.params.id);
+    if (org.status !== 'SUSPENDED') throw new AppError(409, 'This organization is not suspended');
+    const updated = await prisma.organization.update({ where: { id: org.id }, data: { status: 'ACTIVE', suspendedAt: null, suspendedReason: null } });
+    invalidateOrgStatus(org.id);
+    logAction(req.user!.id, 'UPDATE', 'Organization', org.id, { action: 'REACTIVATE' });
+    res.json({ id: updated.id, status: updated.status });
+  } catch (err) { next(err); }
+}
+
+async function systemRoleId(key: 'SUPER_ADMIN' | 'EMPLOYEE') {
+  const r = await prisma.role.findFirst({ where: { orgId: null, key }, select: { id: true } });
+  return r?.id ?? null;
+}
+
+async function activeAdminCount(orgId: string, exceptUserId?: string) {
+  return prisma.user.count({ where: { orgId, role: 'SUPER_ADMIN', isActive: true, ...(exceptUserId ? { id: { not: exceptUserId } } : {}) } });
+}
+
+const AddAdminSchema = z.object({ email: emailField(), name: z.string().trim().min(2).max(120).optional() });
+
+/**
+ * POST /platform/orgs/:id/admins  { email, name? }
+ * - email already a login in this org → promoted to admin
+ * - email unknown → new admin login + 7-day set-password link
+ * - email a login in another org → refused
+ */
+export async function addOrgAdmin(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { email, name } = AddAdminSchema.parse(req.body);
+    const org = await findOrg(req.params.id);
+    const existing = await prisma.user.findUnique({ where: { email }, select: { id: true, orgId: true, role: true, name: true, email: true, isActive: true } });
+
+    if (existing) {
+      if (existing.orgId !== org.id) throw new AppError(409, 'That email is a login in another organization');
+      if (existing.role === 'SUPER_ADMIN') throw new AppError(409, `${existing.name} is already an admin of this organization`);
+      const user = await prisma.user.update({
+        where: { id: existing.id },
+        data: { role: 'SUPER_ADMIN', roleId: await systemRoleId('SUPER_ADMIN'), isActive: true },
+        select: { id: true, name: true, email: true, role: true, isActive: true },
+      });
+      invalidatePermCtx(user.id);
+      logAction(req.user!.id, 'UPDATE', 'User', user.id, { action: 'PROMOTE_TO_ADMIN', orgId: org.id, from: existing.role });
+      return res.json({ user, promoted: true });
+    }
+
+    if (!name) throw new AppError(400, 'Give a name for the new admin');
+    const user = await prisma.user.create({
+      data: { orgId: org.id, email, name, role: 'SUPER_ADMIN', roleId: await systemRoleId('SUPER_ADMIN'), passwordHash: await unusablePasswordHash() },
+      select: { id: true, name: true, email: true, role: true, isActive: true },
+    });
+    await ensureEmployeeForUser(user.id);
+    const setPasswordLink = await issueSetPasswordLink(user.id);
+    mailAdminWelcome(user.email, user.name, org.name, setPasswordLink, org.id);
+    logAction(req.user!.id, 'CREATE', 'User', user.id, { action: 'ADD_ADMIN', orgId: org.id });
+    res.status(201).json({ user, promoted: false, setPasswordLink });
+  } catch (err) { next(err); }
+}
+
+const UpdateOrgUserSchema = z.object({
+  isActive: z.boolean().optional(),
+  /** false = take admin rights away (the login becomes a plain Employee). */
+  admin: z.boolean().optional(),
+  /** Any role row of this org, or a built-in one (Admin, IT Manager, Sales Rep, Employee…). */
+  roleId: z.string().min(1).optional(),
+}).refine(b => b.isActive !== undefined || b.admin !== undefined || b.roleId !== undefined, 'Nothing to change');
+
+const LEGACY_ROLES = ['SUPER_ADMIN', 'CRM_MANAGER', 'SALES_REP', 'IT_MANAGER', 'IT_AGENT', 'EMPLOYEE'] as const;
+
+/** PATCH /platform/orgs/:id/users/:userId  { isActive?, admin? } — never leaves an org without an active admin. */
+export async function updateOrgUser(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const body = UpdateOrgUserSchema.parse(req.body);
+    const org = await findOrg(req.params.id);
+    const target = await prisma.user.findFirst({ where: { id: req.params.userId, orgId: org.id }, select: { id: true, role: true, isActive: true } });
+    if (!target) throw new AppError(404, 'User not found in this organization');
+
+    // A role row picked from the list → the enum role it maps to (custom roles
+    // without one fall back to EMPLOYEE, same as the org's own Users page).
+    let newRole: { id: string; legacy: typeof LEGACY_ROLES[number] } | null = null;
+    if (body.roleId) {
+      const r = await prisma.role.findFirst({ where: { id: body.roleId, OR: [{ orgId: org.id }, { orgId: null }] }, select: { id: true, legacyRole: true, isActive: true } });
+      if (!r) throw new AppError(404, 'That role was not found in this organization');
+      if (!r.isActive) throw new AppError(400, 'That role is deactivated');
+      newRole = { id: r.id, legacy: (LEGACY_ROLES as readonly string[]).includes(r.legacyRole ?? '') ? r.legacyRole as typeof LEGACY_ROLES[number] : 'EMPLOYEE' };
+    }
+
+    const losesAdmin = target.role === 'SUPER_ADMIN' && target.isActive
+      && (body.isActive === false || body.admin === false || (!!newRole && newRole.legacy !== 'SUPER_ADMIN'));
+    if (losesAdmin && (await activeAdminCount(org.id, target.id)) === 0) {
+      throw new AppError(409, 'This is the last active admin of the organization — add another admin first');
+    }
+
+    const data: Prisma.UserUpdateInput = {};
+    if (body.isActive !== undefined) data.isActive = body.isActive;
+    if (body.admin === true && target.role !== 'SUPER_ADMIN') {
+      data.role = 'SUPER_ADMIN';
+      const id = await systemRoleId('SUPER_ADMIN');
+      data.roleRef = id ? { connect: { id } } : { disconnect: true };
+    }
+    if (body.admin === false && target.role === 'SUPER_ADMIN') {
+      data.role = 'EMPLOYEE';
+      const id = await systemRoleId('EMPLOYEE');
+      data.roleRef = id ? { connect: { id } } : { disconnect: true };
+    }
+    if (newRole) {
+      data.role = newRole.legacy;
+      data.roleRef = { connect: { id: newRole.id } };
+    }
+    const user = await prisma.user.update({ where: { id: target.id }, data, select: { id: true, name: true, email: true, role: true, isActive: true, roleRef: { select: { id: true, name: true } } } });
+    // A changed role takes effect on the next sign-in; end current sessions so it applies now.
+    if (newRole && newRole.legacy !== target.role) await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
+    if (body.isActive === false) await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
+    invalidatePermCtx(user.id);
+    logAction(req.user!.id, 'UPDATE', 'User', user.id, { orgId: org.id, ...body });
+    res.json(user);
+  } catch (err) { next(err); }
+}
+
+/** POST /platform/orgs/:id/users/:userId/password-link — a fresh 7-day set-password link (emailed and returned). */
+export async function sendPasswordLink(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const org = await findOrg(req.params.id);
+    const user = await prisma.user.findFirst({ where: { id: req.params.userId, orgId: org.id }, select: { id: true, name: true, email: true, isActive: true } });
+    if (!user) throw new AppError(404, 'User not found in this organization');
+    if (!user.isActive) throw new AppError(409, 'Reactivate this login first');
+    const link = await issueSetPasswordLink(user.id);
+    mailAdminWelcome(user.email, user.name, org.name, link, org.id);
+    logAction(req.user!.id, 'UPDATE', 'User', user.id, { action: 'PASSWORD_LINK', orgId: org.id });
+    res.json({ setPasswordLink: link });
   } catch (err) { next(err); }
 }

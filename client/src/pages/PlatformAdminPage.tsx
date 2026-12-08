@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Building2, Users as UsersIcon, CheckCircle2, XCircle, AlertTriangle, LogOut, HardDrive, Pencil, Check, Mail, MessageCircle, Settings as SettingsIcon, Tags, RotateCcw } from 'lucide-react';
+import { Building2, Users as UsersIcon, CheckCircle2, XCircle, AlertTriangle, LogOut, HardDrive, Pencil, Check, Mail, MessageCircle, Settings as SettingsIcon, Tags, RotateCcw, Plus, Ban } from 'lucide-react';
 import {
   usePlatformOrgs,
   usePlatformOrg,
@@ -26,6 +26,9 @@ import {
   type Column,
 } from '../shared/components';
 import { useAuth } from '../contexts/AuthContext';
+import { SignupRequestsCard, CreateOrgModal, OrgStatusSection, OrgPeopleSection, OrgProductsSection } from './platform/OrgLifecycle';
+import { PRODUCT_INFO } from '../shared/products';
+import { PlatformSidebar, FeatureView, type PlatformView } from './platform/PlatformNav';
 
 const GB = 1024 * 1024 * 1024;
 const gbLabel = (bytes: number) => `${(bytes / GB).toFixed(bytes < GB ? 2 : 1)}GB`;
@@ -647,7 +650,13 @@ function OrgDetailPanel({ orgId, onClose }: { orgId: string; onClose: () => void
         </div>
       ) : (
         <div className="space-y-6">
+          <OrgStatusSection org={org} />
+
           <OrgNameEditor org={org} />
+
+          <OrgProductsSection key={org.id + (org.enabledProducts ?? []).join(',') + '|' + (org.disabledFeatures ?? []).join(',')} org={org} />
+
+          <OrgPeopleSection org={org} />
 
           <SubscriptionEditor org={org} />
 
@@ -712,20 +721,6 @@ function OrgDetailPanel({ orgId, onClose }: { orgId: string; onClose: () => void
             </div>
           </section>
 
-          <section>
-            <PanelHeading>Staff</PanelHeading>
-            <Card padding="none" flat className="divide-y divide-line-subtle overflow-hidden">
-              {org.users.map(u => (
-                <div key={u.id} className="flex items-center justify-between px-3 py-2 text-sm">
-                  <div>
-                    <div className="font-medium text-fg">{u.name}</div>
-                    <div className="text-xs text-fg-muted">{u.email}</div>
-                  </div>
-                  <span className="text-xs text-fg-muted">{u.role}{!u.isActive && ' · inactive'}</span>
-                </div>
-              ))}
-            </Card>
-          </section>
         </div>
       )}
     </Modal>
@@ -737,6 +732,8 @@ export function PlatformAdminPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pricingOpen, setPricingOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [view, setView] = useState<PlatformView>({ kind: 'orgs' });
   const { logout, user } = useAuth();
 
   const columns: Column<PlatformOrgSummary>[] = [
@@ -749,6 +746,9 @@ export function PlatformAdminPage() {
             {org.branding?.companyName || org.name}
           </div>
           <div className="text-xs text-fg-muted font-mono truncate max-w-[220px]" title={org.slug}>{org.slug}</div>
+          {org.status === 'SUSPENDED' && (
+            <Badge variant="red" size="sm" className="mt-1"><Ban size={10} className="mr-1" />Suspended</Badge>
+          )}
         </>
       ),
     },
@@ -763,6 +763,34 @@ export function PlatformAdminPage() {
           )}
         </div>
       ),
+    },
+    {
+      key: 'products',
+      header: 'Products',
+      cell: org => {
+        const on = org.enabledProducts ?? [];
+        const off = (org.disabledFeatures ?? []).length;
+        return (
+          <div className="flex items-center gap-1 flex-wrap max-w-[220px]">
+            {on.map(p => <Badge key={p} variant="indigo" size="sm">{PRODUCT_INFO[p].label}</Badge>)}
+            {off > 0 && <Badge variant="yellow" size="sm">{off} feature{off === 1 ? '' : 's'} off</Badge>}
+          </div>
+        );
+      },
+    },
+    {
+      key: 'admin',
+      header: 'Admin',
+      hideBelow: 'md',
+      cell: org => {
+        const a = org.admins.find(x => x.isActive) ?? org.admins[0];
+        return a ? (
+          <div className="min-w-0">
+            <div className="text-fg truncate max-w-[180px]" title={a.email}>{a.name}</div>
+            <div className="text-xs text-fg-muted truncate max-w-[180px]">{a.email}{org.admins.length > 1 ? ` +${org.admins.length - 1}` : ''}</div>
+          </div>
+        ) : <Badge variant="yellow">No admin</Badge>;
+      },
     },
     {
       key: 'users',
@@ -811,12 +839,21 @@ export function PlatformAdminPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-canvas">
+    <div className="min-h-screen bg-canvas flex">
+      <PlatformSidebar view={view} onView={setView} email={user?.email}
+        onNewOrg={() => setCreateOpen(true)} onPricing={() => setPricingOpen(true)} onSettings={() => setSettingsOpen(true)} onLogout={logout} />
+      <div className="flex-1 min-w-0">
+      {view.kind === 'item' ? (
+        <FeatureView id={view.id} orgs={orgs ?? []} onOpenOrg={setSelectedId} />
+      ) : (<>
       <PageHeader
         title="Platform Admin"
-        subtitle={`${user?.email} · cross-org license & sending overview`}
+        subtitle={`${user?.email} · organizations, their admins, licenses and sending`}
         actions={
           <>
+            <Button icon={<Plus size={14} />} onClick={() => setCreateOpen(true)}>
+              New organization
+            </Button>
             <Button variant="ghost" icon={<Tags size={14} />} onClick={() => setPricingOpen(true)}>
               Pricing
             </Button>
@@ -851,9 +888,9 @@ export function PlatformAdminPage() {
                   value={<span className="tabular-nums">{orgs.reduce((n, o) => n + o.counts.users, 0)}</span>}
                 />
                 <StatTile
-                  icon={<Mail size={16} />}
-                  label="Own email connected"
-                  value={<span className="tabular-nums">{orgs.filter(o => o.emailSending.connected).length} / {orgs.length}</span>}
+                  icon={<Ban size={16} />}
+                  label="Suspended"
+                  value={<span className="tabular-nums">{orgs.filter(o => o.status === 'SUSPENDED').length}</span>}
                 />
                 <StatTile
                   icon={<HardDrive size={16} />}
@@ -862,6 +899,7 @@ export function PlatformAdminPage() {
                 />
               </div>
             )}
+            <SignupRequestsCard />
             <Card padding="none" className="animate-fade-in">
               <DataTable
                 columns={columns}
@@ -873,8 +911,8 @@ export function PlatformAdminPage() {
                   <EmptyState
                     icon={<Building2 />}
                     title="No organizations yet"
-                    description="Organizations appear here as soon as a customer signs up. Configure the platform sending and storage fallbacks so their first send works."
-                    action={{ label: 'Platform settings', onClick: () => setSettingsOpen(true) }}
+                    description="Approve a signup request above, or create an organization yourself with its first admin."
+                    action={{ label: 'New organization', onClick: () => setCreateOpen(true) }}
                   />
                 }
               />
@@ -882,10 +920,13 @@ export function PlatformAdminPage() {
           </>
         )}
       </PageBody>
+      </>)}
+      </div>
 
       {selectedId && <OrgDetailPanel key={selectedId} orgId={selectedId} onClose={() => setSelectedId(null)} />}
       {settingsOpen && <PlatformSettingsPanel onClose={() => setSettingsOpen(false)} />}
       {pricingOpen && <PricingPanel onClose={() => setPricingOpen(false)} />}
+      {createOpen && <CreateOrgModal onClose={() => setCreateOpen(false)} onCreated={id => { setCreateOpen(false); setSelectedId(id); }} />}
     </div>
   );
 }

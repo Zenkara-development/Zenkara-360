@@ -7,17 +7,22 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum OrgStatus {
+  ACTIVE
+  SUSPENDED
+}
+
 model Organization {
-  id             String             @id @default(cuid())
-  name           String
-  slug           String             @unique
+  id                    String                 @id @default(cuid())
+  name                  String
+  slug                  String                 @unique
   // ISO 4217 currency code (e.g. "USD", "EUR", "INR") — the single currency
   // every $ amount across the app formats in for this org (deals, quotes,
   // invoices, payroll). Chosen over per-record currency to avoid needing an
   // exchange-rate story for anything that sums across records (pipeline
   // forecast, payroll totals, reports) — see utils/format.ts (client) for
   // where this actually gets applied via Intl.NumberFormat.
-  currency       String             @default("USD") @map("currency")
+  currency              String                 @default("USD") @map("currency")
   // IANA time zone name (e.g. "America/New_York", "Asia/Kolkata") — every
   // date/time this org sees is formatted in this zone rather than the
   // viewer's browser zone, so e.g. a ticket's "created 2 hours ago" reads
@@ -25,104 +30,121 @@ model Organization {
   // logging in from. Stored dates themselves stay UTC in Postgres either
   // way; this only affects display formatting (Intl.DateTimeFormat's
   // `timeZone` option), never what's persisted.
-  timezone       String             @default("UTC") @map("timezone")
-  createdAt      DateTime           @default(now()) @map("created_at")
-  updatedAt      DateTime           @updatedAt @map("updated_at")
-  aiCustomRules     AICustomRule[]
-  businessContext   BusinessContext?
-  customAIFunctions CustomAIFunction[]
-  customScripts     CustomScript[]
-  accounts          Account[]
-  activities     Activity[]
-  apiKeys        ApiKey[]
-  assets         Asset[]
-  campaigns      Campaign[]
-  categories     Category[]
-  changeRequests ChangeRequest[]
-  contacts       Contact[]
-  conversations  Conversation[]
-  csatResponses  CsatResponse[]
-  customFields   CustomField[]
-  customModules  CustomModule[]
-  customModuleRecords CustomModuleRecord[]
-  deals          Deal[]
-  recordTemplates RecordTemplate[]
-  replyTemplates  ReplyTemplate[]
-  emailTemplates  EmailTemplate[]
-  quoteTemplates  QuoteTemplate[]
-  emailAccount   EmailAccount?
-  inviteTokens   InviteToken[]
-  articles       KnowledgeArticle[]
-  leads          Lead[]
-  notifications  Notification[]
-  branding       OrgBranding?
-  pipelines      Pipeline[]
-  portalUsers    PortalUser[]
-  pushSubscriptions PushSubscription[]
-  quotes         Quote[]
-  schedules      Schedule[]
-  slaPolicies    SlaPolicy[]
-  slackConfig    SlackConfig?
-  subscription   Subscription?
-  tags           Tag[]
-  recordTags     RecordTag[]
-  teamsConfig    TeamsConfig?
-  tickets        Ticket[]
-  timeEntries    TimeEntry[]
-  users          User[]
-  usageEvents    UsageEvent[]
-  whatsAppConfig WhatsAppConfig?
-  workflowRules  WorkflowRule[]
-  storageConfig  StorageConfig?
-  officeLocations   OfficeLocation[]
-  attendanceRecords AttendanceRecord[]
-  leaveTypes        LeaveType[]
-  leaveRequests     LeaveRequest[]
-  invoices          Invoice[]
-  salaryStructures  SalaryStructure[]
-  payrollRuns       PayrollRun[]
-  payslips          Payslip[]
-  payslipTemplates  PayslipTemplate[]
-  directoryConfig   DirectoryConfig?
+  timezone              String                 @default("UTC") @map("timezone")
+  /// SUSPENDED = the platform admin has switched the org off: nobody in it can
+  /// sign in or call the API until it is reactivated. Data is kept.
+  status                OrgStatus              @default(ACTIVE)
+  suspendedAt           DateTime?              @map("suspended_at")
+  suspendedReason       String?                @map("suspended_reason")
+  /// Products the platform admin has switched on for this org: CRM, IT_DESK,
+  /// HR, PAYROLL. A product switched off is hidden and its API refused; its
+  /// data is kept. See utils/orgProducts.ts.
+  enabledProducts       String[]               @default(["CRM", "IT_DESK", "HR", "PAYROLL"]) @map("enabled_products")
+  /// Single features the platform admin has switched off inside the enabled
+  /// products (e.g. CRM_CAMPAIGNS, IT_ASSETS, CHAT). Empty = everything on.
+  disabledFeatures      String[]               @default([]) @map("disabled_features")
+  createdAt             DateTime               @default(now()) @map("created_at")
+  updatedAt             DateTime               @updatedAt @map("updated_at")
+  aiCustomRules         AICustomRule[]
+  businessContext       BusinessContext?
+  customAIFunctions     CustomAIFunction[]
+  customScripts         CustomScript[]
+  accounts              Account[]
+  activities            Activity[]
+  apiKeys               ApiKey[]
+  assets                Asset[]
+  campaigns             Campaign[]
+  categories            Category[]
+  changeRequests        ChangeRequest[]
+  contacts              Contact[]
+  conversations         Conversation[]
+  csatResponses         CsatResponse[]
+  customFields          CustomField[]
+  customModules         CustomModule[]
+  customModuleRecords   CustomModuleRecord[]
+  deals                 Deal[]
+  recordTemplates       RecordTemplate[]
+  replyTemplates        ReplyTemplate[]
+  emailTemplates        EmailTemplate[]
+  quoteTemplates        QuoteTemplate[]
+  emailAccount          EmailAccount?
+  inviteTokens          InviteToken[]
+  articles              KnowledgeArticle[]
+  leads                 Lead[]
+  notifications         Notification[]
+  branding              OrgBranding?
+  pipelines             Pipeline[]
+  portalUsers           PortalUser[]
+  pushSubscriptions     PushSubscription[]
+  quotes                Quote[]
+  schedules             Schedule[]
+  slaPolicies           SlaPolicy[]
+  slackConfig           SlackConfig?
+  subscription          Subscription?
+  tags                  Tag[]
+  recordTags            RecordTag[]
+  teamsConfig           TeamsConfig?
+  tickets               Ticket[]
+  timeEntries           TimeEntry[]
+  users                 User[]
+  usageEvents           UsageEvent[]
+  whatsAppConfig        WhatsAppConfig?
+  workflowRules         WorkflowRule[]
+  storageConfig         StorageConfig?
+  officeLocations       OfficeLocation[]
+  attendanceRecords     AttendanceRecord[]
+  attendanceRequests    AttendanceRequest[]
+  leaveTypes            LeaveType[]
+  leaveRequests         LeaveRequest[]
+  invoices              Invoice[]
+  salaryStructures      SalaryStructure[]
+  payrollRuns           PayrollRun[]
+  payslips              Payslip[]
+  payslipTemplates      PayslipTemplate[]
+  directoryConfig       DirectoryConfig?
   directoryRoleMappings DirectoryRoleMapping[]
   directorySyncLogs     DirectorySyncLog[]
 
-  departments       Department[]
-  locations         Location[]
-  employees         Employee[]
-  employeeDocuments EmployeeDocument[]
-  skills            Skill[]
-  internalTeams     Team[]
-  tasks             Task[]
-  approvalPolicies  ApprovalPolicy[]
-  approvalRequests  ApprovalRequest[]
-  approvalDelegations ApprovalDelegation[]
-  roles             Role[]
-  knowledgeSources  KnowledgeSource[]
-  knowledgeDocuments KnowledgeDocument[]
-  knowledgeChunks   KnowledgeChunk[]
-  aiProviders       AiProvider[]
-  aiInteractionLogs AiInteractionLog[]
-  aiBudgets         AiBudget[]
-
-  @@map("organizations")
-  chatThreads       ChatThread[]
-  workspaceConfig   WorkspaceConfig?
-  solutionTemplates SolutionTemplate[]
-  webForms          WebForm[]
-  attendancePolicy  AttendancePolicy?
-  faceEnrollments   FaceEnrollment[]
+  departments              Department[]
+  designations             Designation[]
+  workReports              WorkReport[]
+  locations                Location[]
+  employees                Employee[]
+  employeeDocuments        EmployeeDocument[]
+  skills                   Skill[]
+  internalTeams            Team[]
+  tasks                    Task[]
+  approvalPolicies         ApprovalPolicy[]
+  approvalRequests         ApprovalRequest[]
+  approvalDelegations      ApprovalDelegation[]
+  roles                    Role[]
+  knowledgeSources         KnowledgeSource[]
+  knowledgeDocuments       KnowledgeDocument[]
+  knowledgeChunks          KnowledgeChunk[]
+  aiProviders              AiProvider[]
+  aiInteractionLogs        AiInteractionLog[]
+  aiBudgets                AiBudget[]
+  chatThreads              ChatThread[]
+  workspaceConfig          WorkspaceConfig?
+  solutionTemplates        SolutionTemplate[]
+  webForms                 WebForm[]
+  attendancePolicy         AttendancePolicy?
+  attendanceDevices        AttendanceDevice[]
+  faceEnrollments          FaceEnrollment[]
   faceReenrollmentRequests FaceReenrollmentRequest[]
   attendanceGeofenceEvents AttendanceGeofenceEvent[]
-  locationPings     AttendanceLocationPing[]
-  salaryComponents  SalaryComponent[]
-  payrollCycles     PayrollCycle[]
-  employeeSalaries  EmployeeSalary[]
-  leaveBalanceAdjustments LeaveBalanceAdjustment[]
-  attendancePolicyGroups  AttendancePolicyGroup[]
-  holidays                Holiday[]
-  attendanceDays          AttendanceDay[]
-  attendanceAudits        AttendanceAudit[]
+  locationPings            AttendanceLocationPing[]
+  salaryComponents         SalaryComponent[]
+  payrollCycles            PayrollCycle[]
+  employeeSalaries         EmployeeSalary[]
+  leaveBalanceAdjustments  LeaveBalanceAdjustment[]
+  attendancePolicyGroups   AttendancePolicyGroup[]
+  holidays                 Holiday[]
+  orgEvents                OrgEvent[]
+  attendanceDays           AttendanceDay[]
+  attendanceAudits         AttendanceAudit[]
+
+  @@map("organizations")
 }
 
 // Lightweight per-event usage log — currently AI_CALL, WHATSAPP_SEND, and
@@ -160,32 +182,32 @@ model UsageEvent {
 // Secrets (resendApiKey, smtpPass, twilioAuthToken) are stored encrypted via
 // utils/crypto.ts's encryptSecret, same as EmailAccount.password.
 model PlatformSettings {
-  id               String   @id @default("platform")
-  resendApiKey     String?  @map("resend_api_key")
-  resendFrom       String?  @map("resend_from")
-  smtpHost         String?  @map("smtp_host")
-  smtpPort         Int?     @map("smtp_port")
-  smtpUser         String?  @map("smtp_user")
-  smtpPass         String?  @map("smtp_pass")
-  smtpFrom         String?  @map("smtp_from")
-  twilioAccountSid String?  @map("twilio_account_sid")
-  twilioAuthToken  String?  @map("twilio_auth_token")
-  twilioFromNumber String?  @map("twilio_from_number")
+  id                String   @id @default("platform")
+  resendApiKey      String?  @map("resend_api_key")
+  resendFrom        String?  @map("resend_from")
+  smtpHost          String?  @map("smtp_host")
+  smtpPort          Int?     @map("smtp_port")
+  smtpUser          String?  @map("smtp_user")
+  smtpPass          String?  @map("smtp_pass")
+  smtpFrom          String?  @map("smtp_from")
+  twilioAccountSid  String?  @map("twilio_account_sid")
+  twilioAuthToken   String?  @map("twilio_auth_token")
+  twilioFromNumber  String?  @map("twilio_from_number")
   // The shared bucket behind provider 'HOSTED_S3' — the storage every org on
   // a paid plan gets without connecting anything of their own. Previously
   // S3_* env vars only, which meant changing bucket needed a redeploy.
   // Same layering as the fields above: set here = used, left null = fall
   // back to the env var. Secrets encrypted with ENCRYPTION_KEY.
-  s3Bucket         String?  @map("s3_bucket")
-  s3Region         String?  @map("s3_region")
-  s3Endpoint       String?  @map("s3_endpoint")
-  s3AccessKeyId    String?  @map("s3_access_key_id")
-  s3SecretAccessKey String? @map("s3_secret_access_key")
+  s3Bucket          String?  @map("s3_bucket")
+  s3Region          String?  @map("s3_region")
+  s3Endpoint        String?  @map("s3_endpoint")
+  s3AccessKeyId     String?  @map("s3_access_key_id")
+  s3SecretAccessKey String?  @map("s3_secret_access_key")
   /// Licence pricing set by the platform operator (utils/pricing.ts
   /// PricingConfig): base seat price, module add-ons, plan list prices,
   /// volume tiers, yearly discount, grace period. Null = code/env defaults.
-  pricing          Json?
-  updatedAt        DateTime @updatedAt @map("updated_at")
+  pricing           Json?
+  updatedAt         DateTime @updatedAt @map("updated_at")
 
   @@map("platform_settings")
 }
@@ -242,98 +264,100 @@ model InviteToken {
 }
 
 model User {
-  id                     String             @id @default(cuid())
-  name                   String
-  email                  String             @unique
-  passwordHash           String             @map("password_hash")
-  role                   UserRole           @default(EMPLOYEE)
-  department             String?
-  phone                  String? // E.164 format (e.g. +14155551234) — used to resolve the "ASSIGNEE" recipient for scheduled/workflow WhatsApp notifications
-  avatarUrl              String?            @map("avatar_url")
-  isActive               Boolean            @default(true) @map("is_active")
+  id                       String                    @id @default(cuid())
+  name                     String
+  email                    String                    @unique
+  passwordHash             String                    @map("password_hash")
+  role                     UserRole                  @default(EMPLOYEE)
+  department               String?
+  phone                    String? // E.164 format (e.g. +14155551234) — used to resolve the "ASSIGNEE" recipient for scheduled/workflow WhatsApp notifications
+  avatarUrl                String?                   @map("avatar_url")
+  isActive                 Boolean                   @default(true) @map("is_active")
   // Google SSO linking. A user links their Google account from their Profile
   // page (must already have a staff account — SSO does not create new orgs
   // or bypass the invite/approval-gated signup flow); once set, login also
   // accepts a verified Google ID token in place of a password. Unique so no
   // two staff users can link the same Google account.
-  googleId               String?            @unique @map("google_id")
+  googleId                 String?                   @unique @map("google_id")
   // Microsoft Entra ID SSO linking — same shape as googleId above, set the
   // first time a user signs in via their org's configured Entra tenant
   // (matched first by this id, falling back to a one-time email match on
   // first SSO login — see auth.controller.ts entraCallback()). Unique so an
   // Entra identity can't end up linked to two different CRMITdesk users.
-  entraObjectId          String?            @unique @map("entra_object_id")
+  entraObjectId            String?                   @unique @map("entra_object_id")
   // How this account came to exist — MANUAL | INVITE | DIRECTORY (the last
   // meaning JIT- or sync-created from Entra ID; see auth.controller.ts
   // entraCallback() and modules/directory/directorySync.ts). Null for
   // accounts created before this column existed. Purely informational — the
   // admin Users list uses it to warn before hand-editing a directory-managed
   // account that a sync could just overwrite.
-  provisionedVia         String?            @map("provisioned_via")
-  createdAt              DateTime           @default(now()) @map("created_at")
-  updatedAt              DateTime           @updatedAt @map("updated_at")
-  orgId                  String?            @map("org_id")
-  passwordResetTokens    PasswordResetToken[]
-  calendarConnection     CalendarConnection?
-  ownedAccounts          Account[]          @relation("AccountOwner")
-  activities             Activity[]
-  apiKeys                ApiKey[]
-  assignedAssets         Asset[]
-  attachments            Attachment[]
-  auditLogs              AuditLog[]
-  changeRequestsAssigned ChangeRequest[]    @relation("ChangeAssignee")
-  changeRequestsMade     ChangeRequest[]    @relation("ChangeRequester")
-  comments               Comment[]
-  recordTags             RecordTag[]        @relation("RecordTagAuthor")
-  ownedContacts          Contact[]          @relation("ContactOwner")
-  assignedConversations  Conversation[]
-  assignedDeals          Deal[]             @relation("DealAssignee")
-  knowledgeArticles      KnowledgeArticle[]
-  assignedLeads          Lead[]             @relation("LeadAssignee")
-  notifications          Notification[]
-  pushSubscriptions      PushSubscription[]
-  quotesCreated          Quote[]            @relation("QuoteCreator")
-  refreshTokens          RefreshToken[]
-  schedulesCreated       Schedule[]
-  slaPoliciesToNotify    SlaPolicy[]        @relation("SlaPolicyNotifyUser")
-  assignedTickets        Ticket[]           @relation("TicketAssignee")
-  requestedTickets       Ticket[]           @relation("TicketRequester")
-  timeEntries            TimeEntry[]
-  totpSecret             TOTPSecret?
-  org                    Organization?      @relation(fields: [orgId], references: [id])
-  storageConfigsConnected StorageConfig[]
-  attendanceRecords      AttendanceRecord[]
+  provisionedVia           String?                   @map("provisioned_via")
+  createdAt                DateTime                  @default(now()) @map("created_at")
+  updatedAt                DateTime                  @updatedAt @map("updated_at")
+  orgId                    String?                   @map("org_id")
+  passwordResetTokens      PasswordResetToken[]
+  calendarConnection       CalendarConnection?
+  ownedAccounts            Account[]                 @relation("AccountOwner")
+  activities               Activity[]
+  apiKeys                  ApiKey[]
+  assignedAssets           Asset[]
+  attachments              Attachment[]
+  auditLogs                AuditLog[]
+  changeRequestsAssigned   ChangeRequest[]           @relation("ChangeAssignee")
+  changeRequestsMade       ChangeRequest[]           @relation("ChangeRequester")
+  comments                 Comment[]
+  recordTags               RecordTag[]               @relation("RecordTagAuthor")
+  ownedContacts            Contact[]                 @relation("ContactOwner")
+  assignedConversations    Conversation[]
+  assignedDeals            Deal[]                    @relation("DealAssignee")
+  knowledgeArticles        KnowledgeArticle[]
+  assignedLeads            Lead[]                    @relation("LeadAssignee")
+  notifications            Notification[]
+  pushSubscriptions        PushSubscription[]
+  quotesCreated            Quote[]                   @relation("QuoteCreator")
+  refreshTokens            RefreshToken[]
+  schedulesCreated         Schedule[]
+  slaPoliciesToNotify      SlaPolicy[]               @relation("SlaPolicyNotifyUser")
+  assignedTickets          Ticket[]                  @relation("TicketAssignee")
+  requestedTickets         Ticket[]                  @relation("TicketRequester")
+  timeEntries              TimeEntry[]
+  totpSecret               TOTPSecret?
+  org                      Organization?             @relation(fields: [orgId], references: [id])
+  storageConfigsConnected  StorageConfig[]
+  attendanceRecords        AttendanceRecord[]
   attendanceGeofenceEvents AttendanceGeofenceEvent[]
-  leaveRequests          LeaveRequest[]     @relation("LeaveRequester")
-  leaveRequestsDecided   LeaveRequest[]     @relation("LeaveDecider")
-  invoicesCreated        Invoice[]          @relation("InvoiceCreator")
-  salaryStructures       SalaryStructure[]
-  payslips               Payslip[]
-  payrollRunsCreated     PayrollRun[]       @relation("PayrollRunCreator")
+  attendanceRequests       AttendanceRequest[]       @relation("AttendanceRequester")
+  attendanceDecisions      AttendanceRequest[]       @relation("AttendanceDecider")
+  leaveRequests            LeaveRequest[]            @relation("LeaveRequester")
+  leaveRequestsDecided     LeaveRequest[]            @relation("LeaveDecider")
+  invoicesCreated          Invoice[]                 @relation("InvoiceCreator")
+  salaryStructures         SalaryStructure[]
+  payslips                 Payslip[]
+  payrollRunsCreated       PayrollRun[]              @relation("PayrollRunCreator")
 
-  roleId                 String?            @map("role_id")
-  roleRef                Role?              @relation("UserRoleRef", fields: [roleId], references: [id], onDelete: SetNull)
-  employee               Employee?          @relation("EmployeeUser")
-  assignedTasks          Task[]             @relation("TaskAssignee")
-  createdTasks           Task[]             @relation("TaskCreator")
-  approvalRequestsMade   ApprovalRequest[]  @relation("ApprovalRequester")
-  approvalActions        ApprovalAction[]   @relation("ApprovalApprover")
-  delegationsGiven       ApprovalDelegation[] @relation("DelegationFrom")
-  delegationsReceived    ApprovalDelegation[] @relation("DelegationTo")
-  aiInteractionLogs      AiInteractionLog[] @relation("AiLogUser")
+  roleId                    String?                   @map("role_id")
+  roleRef                   Role?                     @relation("UserRoleRef", fields: [roleId], references: [id], onDelete: SetNull)
+  employee                  Employee?                 @relation("EmployeeUser")
+  assignedTasks             Task[]                    @relation("TaskAssignee")
+  createdTasks              Task[]                    @relation("TaskCreator")
+  approvalRequestsMade      ApprovalRequest[]         @relation("ApprovalRequester")
+  approvalActions           ApprovalAction[]          @relation("ApprovalApprover")
+  delegationsGiven          ApprovalDelegation[]      @relation("DelegationFrom")
+  delegationsReceived       ApprovalDelegation[]      @relation("DelegationTo")
+  aiInteractionLogs         AiInteractionLog[]        @relation("AiLogUser")
+  chatParticipants          ChatParticipant[]
+  chatMessages              ChatMessage[]
+  faceEnrollment            FaceEnrollment?
+  faceReenrollmentRequests  FaceReenrollmentRequest[]
+  faceReenrollmentsReviewed FaceReenrollmentRequest[] @relation("FaceReenrollmentReviewer")
+  locationPings             AttendanceLocationPing[]
+  employeeSalaries          EmployeeSalary[]
+  leaveBalanceAdjustments   LeaveBalanceAdjustment[]
+  attendanceDays            AttendanceDay[]
+  attendanceAuditsAbout     AttendanceAudit[]         @relation("AttendanceAuditSubject")
+  attendanceAuditsMade      AttendanceAudit[]         @relation("AttendanceAuditChanger")
 
   @@map("users")
-  chatParticipants ChatParticipant[]
-  chatMessages     ChatMessage[]
-  faceEnrollment    FaceEnrollment?
-  faceReenrollmentRequests   FaceReenrollmentRequest[]
-  faceReenrollmentsReviewed  FaceReenrollmentRequest[] @relation("FaceReenrollmentReviewer")
-  locationPings     AttendanceLocationPing[]
-  employeeSalaries  EmployeeSalary[]
-  leaveBalanceAdjustments LeaveBalanceAdjustment[]
-  attendanceDays          AttendanceDay[]
-  attendanceAuditsAbout   AttendanceAudit[] @relation("AttendanceAuditSubject")
-  attendanceAuditsMade    AttendanceAudit[] @relation("AttendanceAuditChanger")
 }
 
 // Staff forgot-password flow. tokenHash is SHA-256 of the raw token emailed
@@ -483,13 +507,13 @@ model AuditLog {
 }
 
 model Tag {
-  id          String       @id @default(cuid())
-  name        String
-  color       String       @default("#6B7280")
-  module      String       @default("ALL")
-  orgId       String       @map("org_id")
-  records     RecordTag[]
-  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  id      String       @id @default(cuid())
+  name    String
+  color   String       @default("#6B7280")
+  module  String       @default("ALL")
+  orgId   String       @map("org_id")
+  records RecordTag[]
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@unique([orgId, name])
   @@index([orgId, module])
@@ -543,13 +567,13 @@ model Contact {
   createdAt   DateTime     @default(now()) @map("created_at")
   updatedAt   DateTime     @updatedAt @map("updated_at")
   orgId       String       @map("org_id")
-  activities Activity[]
-  account    Account?     @relation(fields: [accountId], references: [id])
-  org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  owner      User         @relation("ContactOwner", fields: [ownerId], references: [id])
-  deals      Deal[]
-  leads      Lead[]
-  tickets    Ticket[]
+  activities  Activity[]
+  account     Account?     @relation(fields: [accountId], references: [id])
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  owner       User         @relation("ContactOwner", fields: [ownerId], references: [id])
+  deals       Deal[]
+  leads       Lead[]
+  tickets     Ticket[]
 
   @@index([orgId])
   @@map("contacts")
@@ -618,33 +642,33 @@ model Lead {
 }
 
 model Deal {
-  id          String        @id @default(cuid())
-  title       String
-  value       Decimal       @default(0) @db.Decimal(12, 2)
-  stage       String
-  probability Int           @default(0)
-  closeDate   DateTime?     @map("close_date")
-  pipelineId  String?       @map("pipeline_id")
-  contactId   String?       @map("contact_id")
-  accountId   String?       @map("account_id")
-  assignedTo  String?       @map("assigned_to")
+  id           String        @id @default(cuid())
+  title        String
+  value        Decimal       @default(0) @db.Decimal(12, 2)
+  stage        String
+  probability  Int           @default(0)
+  closeDate    DateTime?     @map("close_date")
+  pipelineId   String?       @map("pipeline_id")
+  contactId    String?       @map("contact_id")
+  accountId    String?       @map("account_id")
+  assignedTo   String?       @map("assigned_to")
   // Department credited with / working this deal — optional, like tickets.
-  departmentId String?      @map("department_id")
-  status      DealStatus    @default(OPEN)
-  createdAt   DateTime      @default(now()) @map("created_at")
-  updatedAt   DateTime      @updatedAt @map("updated_at")
-  orgId       String        @map("org_id")
-  activities  Activity[]
-  history     DealHistory[]
-  account     Account?      @relation(fields: [accountId], references: [id])
-  assignee    User?         @relation("DealAssignee", fields: [assignedTo], references: [id])
-  department  Department?   @relation("DealDepartment", fields: [departmentId], references: [id], onDelete: SetNull)
-  contact     Contact?      @relation(fields: [contactId], references: [id])
-  org         Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  pipeline    Pipeline?     @relation(fields: [pipelineId], references: [id])
-  leads       Lead[]
-  quotes      Quote[]
-  invoices    Invoice[]
+  departmentId String?       @map("department_id")
+  status       DealStatus    @default(OPEN)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+  orgId        String        @map("org_id")
+  activities   Activity[]
+  history      DealHistory[]
+  account      Account?      @relation(fields: [accountId], references: [id])
+  assignee     User?         @relation("DealAssignee", fields: [assignedTo], references: [id])
+  department   Department?   @relation("DealDepartment", fields: [departmentId], references: [id], onDelete: SetNull)
+  contact      Contact?      @relation(fields: [contactId], references: [id])
+  org          Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  pipeline     Pipeline?     @relation(fields: [pipelineId], references: [id])
+  leads        Lead[]
+  quotes       Quote[]
+  invoices     Invoice[]
 
   @@index([orgId])
   @@map("deals")
@@ -1072,37 +1096,37 @@ model PortalToken {
 }
 
 model Subscription {
-  id                   String       @id @default(cuid())
-  orgId                String       @unique @map("org_id")
-  stripeCustomerId     String?      @unique @map("stripe_customer_id")
-  stripeSubscriptionId String?      @unique @map("stripe_subscription_id")
-  plan                 String       @default("FREE")
-  status               String       @default("active")
-  currentPeriodEnd     DateTime?    @map("current_period_end")
-  cancelAtPeriodEnd    Boolean      @default(false) @map("cancel_at_period_end")
-  seats                Int          @default(5)
+  id                     String       @id @default(cuid())
+  orgId                  String       @unique @map("org_id")
+  stripeCustomerId       String?      @unique @map("stripe_customer_id")
+  stripeSubscriptionId   String?      @unique @map("stripe_subscription_id")
+  plan                   String       @default("FREE")
+  status                 String       @default("active")
+  currentPeriodEnd       DateTime?    @map("current_period_end")
+  cancelAtPeriodEnd      Boolean      @default(false) @map("cancel_at_period_end")
+  seats                  Int          @default(5)
   /// Per-org hosted-storage quota override in GB, set by the platform
   /// operator in the license editor. Null = the plan's default quota
   /// (PLANS.storageQuotaGB) applies. See utils/licensing.ts.
-  storageQuotaOverrideGb Int?       @map("storage_quota_override_gb")
+  storageQuotaOverrideGb Int?         @map("storage_quota_override_gb")
   /// Monthly AI token allowance for this org, set by the platform operator.
   /// Null = unlimited (only the org's own USD budget applies). Enforced as a
   /// hard cap in utils/aiGateway.ts checkBudget().
-  aiTokenLimitMonthly    Int?       @map("ai_token_limit_monthly")
+  aiTokenLimitMonthly    Int?         @map("ai_token_limit_monthly")
   /// Billing interval the org pays on: "month" | "year". See utils/pricing.ts.
-  interval             String       @default("month")
+  interval               String       @default("month")
   /// Feature keys licensed to this org (utils/stripe.ts FeatureKey). Only
   /// consulted when plan === "CUSTOM"; fixed plans read PLANS[plan].features.
-  features             String[]     @default([])
+  features               String[]     @default([])
   /// Amount Stripe bills per interval, in cents (0 for FREE). Display only.
-  amountCents          Int          @default(0) @map("amount_cents")
+  amountCents            Int          @default(0) @map("amount_cents")
   /// Set by invoice.payment_failed: paid entitlements continue until this
   /// date, then the org is treated as FREE until payment succeeds.
-  graceUntil           DateTime?    @map("grace_until")
-  lastPaymentFailedAt  DateTime?    @map("last_payment_failed_at")
-  createdAt            DateTime     @default(now()) @map("created_at")
-  updatedAt            DateTime     @updatedAt @map("updated_at")
-  org                  Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  graceUntil             DateTime?    @map("grace_until")
+  lastPaymentFailedAt    DateTime?    @map("last_payment_failed_at")
+  createdAt              DateTime     @default(now()) @map("created_at")
+  updatedAt              DateTime     @updatedAt @map("updated_at")
+  org                    Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@map("subscriptions")
 }
@@ -1134,27 +1158,27 @@ model SlackConfig {
 // touching the org's internal slug. Phase 1 only: SSO login for existing
 // (invited) users — no auto-provisioning yet, see the integration plan doc.
 model DirectoryConfig {
-  id              String   @id @default(cuid())
-  orgId           String   @unique @map("org_id")
-  tenantId        String   @map("tenant_id")
-  clientId        String   @map("client_id")
+  id                      String       @id @default(cuid())
+  orgId                   String       @unique @map("org_id")
+  tenantId                String       @map("tenant_id")
+  clientId                String       @map("client_id")
   // encryptSecret()'d — see utils/crypto.ts, same treatment as the connected-
   // mailbox password. Also reused for the app-only (client_credentials)
   // token the scheduled sync job uses — see utils/entraAuth.ts
   // getAppOnlyToken() — so no separate secret is needed for phase 3.
-  clientSecretEnc String   @map("client_secret_enc")
-  loginSlug       String   @unique @map("login_slug")
-  isEnabled       Boolean  @default(true) @map("is_enabled")
+  clientSecretEnc         String       @map("client_secret_enc")
+  loginSlug               String       @unique @map("login_slug")
+  isEnabled               Boolean      @default(true) @map("is_enabled")
   // Phase 2: when true, a first-time SSO sign-in with no matching CRMITdesk
   // account creates one instead of being rejected — see auth.controller.ts
   // entraCallback(). Off by default; a customer has to opt in.
-  autoProvisioningEnabled Boolean @default(false) @map("auto_provisioning_enabled")
+  autoProvisioningEnabled Boolean      @default(false) @map("auto_provisioning_enabled")
   // Role assigned when a JIT/sync-provisioned user isn't in any group listed
   // in DirectoryRoleMapping below.
-  defaultRole             UserRole @default(EMPLOYEE) @map("default_role")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
-  org             Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  defaultRole             UserRole     @default(EMPLOYEE) @map("default_role")
+  createdAt               DateTime     @default(now()) @map("created_at")
+  updatedAt               DateTime     @updatedAt @map("updated_at")
+  org                     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@map("directory_configs")
 }
@@ -1167,14 +1191,14 @@ model DirectoryConfig {
 // which is a heavier ask than this phase needs. A user in multiple mapped
 // groups gets the highest-`priority` match; ties are undefined order.
 model DirectoryRoleMapping {
-  id         String   @id @default(cuid())
-  orgId      String   @map("org_id")
-  groupId    String   @map("group_id")
-  groupLabel String   @map("group_label")
+  id         String       @id @default(cuid())
+  orgId      String       @map("org_id")
+  groupId    String       @map("group_id")
+  groupLabel String       @map("group_label")
   role       UserRole
-  priority   Int      @default(0)
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @updatedAt @map("updated_at")
+  priority   Int          @default(0)
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
   org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@unique([orgId, groupId])
@@ -1186,14 +1210,14 @@ model DirectoryRoleMapping {
 // modules/directory/directorySync.ts. Purely observational; nothing reads
 // this back except the admin UI's sync history.
 model DirectorySyncLog {
-  id               String    @id @default(cuid())
-  orgId            String    @map("org_id")
-  startedAt        DateTime  @default(now()) @map("started_at")
-  finishedAt       DateTime? @map("finished_at")
-  status           String    @default("RUNNING") // RUNNING | OK | ERROR
-  usersCreated     Int       @default(0) @map("users_created")
-  usersDeactivated Int       @default(0) @map("users_deactivated")
-  errorMessage     String?   @map("error_message")
+  id               String       @id @default(cuid())
+  orgId            String       @map("org_id")
+  startedAt        DateTime     @default(now()) @map("started_at")
+  finishedAt       DateTime?    @map("finished_at")
+  status           String       @default("RUNNING") // RUNNING | OK | ERROR
+  usersCreated     Int          @default(0) @map("users_created")
+  usersDeactivated Int          @default(0) @map("users_deactivated")
+  errorMessage     String?      @map("error_message")
   org              Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@index([orgId, startedAt])
@@ -1278,21 +1302,21 @@ model ApiKey {
 }
 
 model CustomField {
-  id         String             @id @default(cuid())
-  orgId      String             @map("org_id")
-  entityType String             @map("entity_type")
-  label      String
-  fieldKey   String             @map("field_key")
-  fieldType  String             @map("field_type")
-  options    Json?
-  required   Boolean            @default(false)
-  position   Int                @default(0)
+  id               String             @id @default(cuid())
+  orgId            String             @map("org_id")
+  entityType       String             @map("entity_type")
+  label            String
+  fieldKey         String             @map("field_key")
+  fieldType        String             @map("field_type")
+  options          Json?
+  required         Boolean            @default(false)
+  position         Int                @default(0)
   // Prefilled into a CREATE form only — never applied to records that already
   // exist, and never written on the server, so it stays a suggestion the user
   // can overwrite before saving rather than a value that appears by itself.
   // Stored as text like every CustomFieldValue.value; the field's own
   // fieldType decides how it is parsed.
-  defaultValue String?          @map("default_value")
+  defaultValue     String?            @map("default_value")
   // ── Conditional visibility ──
   // When set, this field is only shown once `dependsOn`'s current value is one
   // of `dependsOnValues`. The parent is constrained to SELECT/BOOLEAN, since
@@ -1301,14 +1325,14 @@ model CustomField {
   // onDelete: SetNull, not Cascade: deleting the parent must not delete the
   // dependent field (and its stored values) — it just stops being conditional
   // and becomes always-visible, which is the recoverable direction to fail in.
-  dependsOnFieldId String?      @map("depends_on_field_id")
-  dependsOn        CustomField? @relation("CustomFieldDependency", fields: [dependsOnFieldId], references: [id], onDelete: SetNull)
-  dependents       CustomField[] @relation("CustomFieldDependency")
+  dependsOnFieldId String?            @map("depends_on_field_id")
+  dependsOn        CustomField?       @relation("CustomFieldDependency", fields: [dependsOnFieldId], references: [id], onDelete: SetNull)
+  dependents       CustomField[]      @relation("CustomFieldDependency")
   /// Array of parent values that reveal this field, e.g. ["HIGH","CRITICAL"].
-  dependsOnValues  Json?        @map("depends_on_values")
-  createdAt  DateTime           @default(now()) @map("created_at")
-  values     CustomFieldValue[]
-  org        Organization       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  dependsOnValues  Json?              @map("depends_on_values")
+  createdAt        DateTime           @default(now()) @map("created_at")
+  values           CustomFieldValue[]
+  org              Organization       @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@unique([orgId, entityType, fieldKey])
   @@index([orgId, entityType])
@@ -1338,11 +1362,11 @@ model CustomFieldValue {
 // a string-able value) rather than a dynamically-altered SQL table, since
 // Postgres DDL can't be safely run per-tenant from application code.
 model CustomModule {
-  id          String    @id @default(cuid())
-  orgId       String    @map("org_id")
+  id          String               @id @default(cuid())
+  orgId       String               @map("org_id")
   name        String
   slug        String
-  icon        String    @default("Layers")
+  icon        String               @default("Layers")
   description String?
   // Which sidebar section (AppLayout.tsx's NAV_SECTIONS) this module's nav
   // entry gets folded into — CRM | IT_DESK | HR | ADMIN. Plain string rather
@@ -1351,20 +1375,20 @@ model CustomModule {
   // constraint checking; an unrecognized value just falls back to CRM in the
   // sidebar (see AppLayout.tsx). Defaults to CRM to match this feature's
   // original (pre-picker) hardcoded placement.
-  navSection  String    @default("CRM") @map("nav_section")
+  navSection  String               @default("CRM") @map("nav_section")
   // Pipeline stages (Phase 2 of the platform play) — ordered array of
   // { key, label, color } objects. When set, the module's records carry a
   // `stage` and the client offers a kanban board view; when null the module
   // is a plain table, exactly as before. Validated in customModules.controller
   // (StagesSchema) — kept as JSON so reordering/renaming stages is one
   // update, not a migration.
-  stages      Json?     @map("stages")
+  stages      Json?                @map("stages")
   // Ordered fieldKeys shown as list-view columns. Null = default (first 5).
-  listColumns Json?     @map("list_columns")
-  isActive    Boolean   @default(true) @map("is_active")
-  createdBy   String    @map("created_by")
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  listColumns Json?                @map("list_columns")
+  isActive    Boolean              @default(true) @map("is_active")
+  createdBy   String               @map("created_by")
+  createdAt   DateTime             @default(now()) @map("created_at")
+  updatedAt   DateTime             @updatedAt @map("updated_at")
   org         Organization         @relation(fields: [orgId], references: [id], onDelete: Cascade)
   fields      CustomModuleField[]
   records     CustomModuleRecord[]
@@ -1376,28 +1400,28 @@ model CustomModule {
 }
 
 model CustomModuleField {
-  id        String       @id @default(cuid())
-  moduleId  String       @map("module_id")
-  label     String
-  fieldKey  String       @map("field_key")
+  id               String       @id @default(cuid())
+  moduleId         String       @map("module_id")
+  label            String
+  fieldKey         String       @map("field_key")
   // TEXT | TEXTAREA | NUMBER | CURRENCY | DATE | BOOLEAN | DROPDOWN | EMAIL | PHONE | URL | RELATION
-  fieldType String       @map("field_type")
-  options   Json?        // DROPDOWN: string[] of choices
+  fieldType        String       @map("field_type")
+  options          Json? // DROPDOWN: string[] of choices
   // RELATION fields: the CustomModule this field points at (same org; may be
   // this module itself for parent/child links). The record stores the target
   // record's id in data[fieldKey].
-  relationModuleId String? @map("relation_module_id")
+  relationModuleId String?      @map("relation_module_id")
   // OR a core entity — CONTACT | ACCOUNT | DEAL | TICKET — so custom records
   // can hang off the CRM/desk spine ("this Vehicle's Buyer is contact X"),
   // and the universal related view (related.controller.ts) can list them
   // under that contact/deal/ticket. Exactly one of relationModuleId /
   // relationEntity is set for a RELATION field.
-  relationEntity   String? @map("relation_entity")
-  required  Boolean      @default(false)
-  isPrimary Boolean      @default(false) @map("is_primary") // rendered as the record's title in list views
-  position  Int          @default(0)
-  createdAt DateTime     @default(now()) @map("created_at")
-  module    CustomModule @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  relationEntity   String?      @map("relation_entity")
+  required         Boolean      @default(false)
+  isPrimary        Boolean      @default(false) @map("is_primary") // rendered as the record's title in list views
+  position         Int          @default(0)
+  createdAt        DateTime     @default(now()) @map("created_at")
+  module           CustomModule @relation(fields: [moduleId], references: [id], onDelete: Cascade)
 
   @@unique([moduleId, fieldKey])
   @@index([moduleId])
@@ -1408,7 +1432,7 @@ model CustomModuleRecord {
   id         String       @id @default(cuid())
   moduleId   String       @map("module_id")
   orgId      String       @map("org_id")
-  data       Json         // { [fieldKey]: value }
+  data       Json // { [fieldKey]: value }
   // Current pipeline stage key (one of the module's stages[].key), null for
   // modules without stages or records created before stages were added —
   // the client buckets those under the first stage on the board.
@@ -1445,9 +1469,9 @@ model ExternalSyncConfig {
   authHeaderName  String?      @map("auth_header_name")
   authValue       String?      @map("auth_value")
   pollIntervalMin Int          @default(15) @map("poll_interval_min")
-  recordPath      String?      @map("record_path")       // dot path to the array of records in the response, e.g. "data.items"
+  recordPath      String?      @map("record_path") // dot path to the array of records in the response, e.g. "data.items"
   externalIdField String?      @map("external_id_field") // key (in the *external* record) used to dedupe on re-sync
-  fieldMapping    Json         @map("field_mapping")      // { [customModuleFieldKey]: externalResponseKey }
+  fieldMapping    Json         @map("field_mapping") // { [customModuleFieldKey]: externalResponseKey }
   isActive        Boolean      @default(true) @map("is_active")
   lastSyncAt      DateTime?    @map("last_sync_at")
   lastStatus      String?      @map("last_status") // SUCCESS | FAILED
@@ -1471,7 +1495,7 @@ model RecordTemplate {
   entityType        String       @map("entity_type") // TICKET | CONTACT | DEAL | LEAD
   name              String
   description       String?
-  fieldValues       Json         @map("field_values")       // default values for standard fields, e.g. { priority: "HIGH" }
+  fieldValues       Json         @map("field_values") // default values for standard fields, e.g. { priority: "HIGH" }
   customFieldValues Json?        @map("custom_field_values") // default values for custom fields, keyed by fieldKey
   createdAt         DateTime     @default(now()) @map("created_at")
   updatedAt         DateTime     @updatedAt @map("updated_at")
@@ -1519,7 +1543,7 @@ model QuoteTemplate {
   orgId       String       @map("org_id")
   name        String
   description String?
-  lines       Json         // [{ description, quantity, unitPrice, discount? }]
+  lines       Json // [{ description, quantity, unitPrice, discount? }]
   createdAt   DateTime     @default(now()) @map("created_at")
   updatedAt   DateTime     @updatedAt @map("updated_at")
   org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
@@ -1581,31 +1605,31 @@ model TimeEntry {
 }
 
 model Quote {
-  id         String       @id @default(cuid())
-  orgId      String       @map("org_id")
-  dealId     String?      @map("deal_id")
-  title      String
-  status     String       @default("DRAFT")
-  notes      String?
-  validUntil DateTime?    @map("valid_until")
-  createdBy  String       @map("created_by")
-  createdAt  DateTime     @default(now()) @map("created_at")
-  updatedAt  DateTime     @updatedAt @map("updated_at")
+  id             String       @id @default(cuid())
+  orgId          String       @map("org_id")
+  dealId         String?      @map("deal_id")
+  title          String
+  status         String       @default("DRAFT")
+  notes          String?
+  validUntil     DateTime?    @map("valid_until")
+  createdBy      String       @map("created_by")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
   // In-app e-signature capture, set when a quote transitions to ACCEPTED via
   // the customer-facing accept link (see quotes.controller.ts acceptQuote).
   // Not a legally-certified e-signature product — a hand-drawn signature
   // (signatureImage, a base64 PNG data URL from a canvas pad) plus a typed
   // name/email and an IP/timestamp audit trail, stamped onto the quote view.
-  signerName     String?   @map("signer_name")
-  signerEmail    String?   @map("signer_email")
-  signedAt       DateTime? @map("signed_at")
-  signerIp       String?   @map("signer_ip")
-  signatureImage String?   @map("signature_image") @db.Text
-  lines      QuoteLine[]
-  creator    User         @relation("QuoteCreator", fields: [createdBy], references: [id])
-  deal       Deal?        @relation(fields: [dealId], references: [id])
-  org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  invoices   Invoice[]
+  signerName     String?      @map("signer_name")
+  signerEmail    String?      @map("signer_email")
+  signedAt       DateTime?    @map("signed_at")
+  signerIp       String?      @map("signer_ip")
+  signatureImage String?      @map("signature_image") @db.Text
+  lines          QuoteLine[]
+  creator        User         @relation("QuoteCreator", fields: [createdBy], references: [id])
+  deal           Deal?        @relation(fields: [dealId], references: [id])
+  org            Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  invoices       Invoice[]
 
   @@index([orgId])
   @@map("quotes")
@@ -1636,36 +1660,37 @@ model QuoteLine {
 // as before — `latitude`/`longitude`/`radiusMeters` are still the whole
 // story for a circular office.
 model OfficeLocation {
-  id            String       @id @default(cuid())
-  orgId         String       @map("org_id")
-  name          String
-  latitude      Float
-  longitude     Float
-  radiusMeters  Int          @default(150) @map("radius_meters")
+  id                String                    @id @default(cuid())
+  orgId             String                    @map("org_id")
+  name              String
+  latitude          Float
+  longitude         Float
+  radiusMeters      Int                       @default(150) @map("radius_meters")
   // Comma-separated list of exact IPv4 addresses and/or basic CIDR blocks
   // (e.g. "203.0.113.5,198.51.100.0/24") — see utils/attendanceVerification.ts
   // ipMatchesAllowlist(). Blank/null means the IP check is skipped for this
   // location (geofence-only).
-  allowedIps    String?      @map("allowed_ips")
-  isActive      Boolean      @default(true) @map("is_active")
+  allowedIps        String?                   @map("allowed_ips")
+  isActive          Boolean                   @default(true) @map("is_active")
   /// Optional roll-up to the HR/asset Location concept. Null keeps the
   /// pre-existing standalone geo-fence behaviour untouched.
-  locationId    String?      @map("location_id")
+  locationId        String?                   @map("location_id")
   /// CIRCLE | POLYGON. CIRCLE uses latitude/longitude/radiusMeters;
   /// POLYGON uses `polygon`.
-  geofenceType  String       @default("CIRCLE") @map("geofence_type")
+  geofenceType      String                    @default("CIRCLE") @map("geofence_type")
   /// The office boundary as a GeoJSON Polygon (RFC 7946): longitude first,
   /// ring closed — see utils/geoPolygon.ts for the full format. Null for a
   /// circular office.
-  polygon       Json?        @map("polygon")
+  polygon           Json?                     @map("polygon")
   /// Cached area of the polygon in square metres, so the admin UI and the
   /// live map don't have to recompute it on every read.
-  areaSquareMeters Float?    @map("area_square_meters")
-  createdAt     DateTime     @default(now()) @map("created_at")
-  updatedAt     DateTime     @updatedAt @map("updated_at")
-  org           Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  location      Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
-  geofenceEvents AttendanceGeofenceEvent[]
+  areaSquareMeters  Float?                    @map("area_square_meters")
+  createdAt         DateTime                  @default(now()) @map("created_at")
+  updatedAt         DateTime                  @updatedAt @map("updated_at")
+  org               Organization              @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  location          Location?                 @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  geofenceEvents    AttendanceGeofenceEvent[]
+  attendanceDevices AttendanceDevice[]
 
   @@index([orgId])
   @@map("office_locations")
@@ -1686,22 +1711,22 @@ model OfficeLocation {
 // unique index on (userId, seq) makes a concurrent double-write impossible
 // at the database level.
 model AttendanceGeofenceEvent {
-  id               String    @id @default(cuid())
-  orgId            String    @map("org_id")
-  userId           String    @map("user_id")
+  id               String            @id @default(cuid())
+  orgId            String            @map("org_id")
+  userId           String            @map("user_id")
   /// The attendance session this happened during, when there was one.
-  recordId         String?   @map("record_id")
-  officeLocationId String?   @map("office_location_id")
-  officeName       String?   @map("office_name")
+  recordId         String?           @map("record_id")
+  officeLocationId String?           @map("office_location_id")
+  officeName       String?           @map("office_name")
   /// ENTER | EXIT
-  eventType        String    @map("event_type")
-  at               DateTime  @default(now())
+  eventType        String            @map("event_type")
+  at               DateTime          @default(now())
   lat              Float
   lng              Float
   /// The GPS accuracy of the fix that triggered it, in metres.
   accuracy         Float?
   /// HEARTBEAT | CHECK_IN | CHECK_OUT | STATUS_CHECK
-  source           String    @default("HEARTBEAT")
+  source           String            @default("HEARTBEAT")
   /// Per-employee ordering. Unique, so two writers can never record the
   /// same transition twice.
   seq              Int
@@ -1727,59 +1752,62 @@ model AttendanceGeofenceEvent {
 // manager's manual entry (source = MANUAL) is just another session row that
 // skips geofence/IP verification.
 model AttendanceRecord {
-  id                    String       @id @default(cuid())
-  orgId                 String       @map("org_id")
-  userId                String       @map("user_id")
-  date                  DateTime     @db.Date
-  checkInAt             DateTime?    @map("check_in_at")
-  checkInLat            Float?       @map("check_in_lat")
-  checkInLng            Float?       @map("check_in_lng")
-  checkInIp             String?      @map("check_in_ip")
-  checkInLocationOk     Boolean?     @map("check_in_location_ok")
-  checkInNetworkOk      Boolean?     @map("check_in_network_ok")
-  checkOutAt            DateTime?    @map("check_out_at")
-  checkOutLat           Float?       @map("check_out_lat")
-  checkOutLng           Float?       @map("check_out_lng")
-  checkOutIp            String?      @map("check_out_ip")
-  checkOutLocationOk    Boolean?     @map("check_out_location_ok")
-  checkOutNetworkOk     Boolean?     @map("check_out_network_ok")
+  id                   String       @id @default(cuid())
+  orgId                String       @map("org_id")
+  userId               String       @map("user_id")
+  date                 DateTime     @db.Date
+  checkInAt            DateTime?    @map("check_in_at")
+  checkInLat           Float?       @map("check_in_lat")
+  checkInLng           Float?       @map("check_in_lng")
+  checkInIp            String?      @map("check_in_ip")
+  checkInLocationOk    Boolean?     @map("check_in_location_ok")
+  checkInNetworkOk     Boolean?     @map("check_in_network_ok")
+  checkOutAt           DateTime?    @map("check_out_at")
+  checkOutLat          Float?       @map("check_out_lat")
+  checkOutLng          Float?       @map("check_out_lng")
+  checkOutIp           String?      @map("check_out_ip")
+  checkOutLocationOk   Boolean?     @map("check_out_location_ok")
+  checkOutNetworkOk    Boolean?     @map("check_out_network_ok")
   // MANUAL rows are created by a manager (POST .../manual), not the
   // employee's own check-in/out, and skip geofence/IP verification entirely.
-  source                String       @default("SELF") @map("source") // SELF | MANUAL
-  notes                 String?
+  source               String       @default("SELF") @map("source") // SELF | MANUAL
+  notes                String?
   // Face verification at check-in (see AttendancePolicy / FaceEnrollment).
   // Null = the org didn't require it at the time; false = attempted and
   // failed (never persisted — a failed match rejects the check-in) so in
   // practice rows carry true or null. Distance is the euclidean distance
   // between the live descriptor and the closest enrolled sample.
-  checkInFaceOk         Boolean?     @map("check_in_face_ok")
-  checkInFaceDistance   Float?       @map("check_in_face_distance")
+  checkInFaceOk        Boolean?     @map("check_in_face_ok")
+  checkInFaceDistance  Float?       @map("check_in_face_distance")
   /// Small JPEG data URL of the selfie captured at check-in, kept as evidence for managers.
-  checkInSelfie         String?      @map("check_in_selfie")
+  checkInSelfie        String?      @map("check_in_selfie")
   /// Overall result of the org's check-in rule (AttendancePolicy.checkInRule) at the time.
-  checkInPassed         Boolean?     @map("check_in_passed")
-  checkOutFaceOk        Boolean?     @map("check_out_face_ok")
-  checkOutFaceDistance  Float?       @map("check_out_face_distance")
-  checkOutSelfie        String?      @map("check_out_selfie")
-  checkOutPassed        Boolean?     @map("check_out_passed")
+  checkInPassed        Boolean?     @map("check_in_passed")
+  checkOutFaceOk       Boolean?     @map("check_out_face_ok")
+  checkOutFaceDistance Float?       @map("check_out_face_distance")
+  checkOutSelfie       String?      @map("check_out_selfie")
+  checkOutPassed       Boolean?     @map("check_out_passed")
   /// How the session was closed: SELF (button) | MANUAL (manager) | AUTO_GEOFENCE (left the office) | AUTO_TIMEOUT (app went silent)
-  checkOutSource        String?      @map("check_out_source")
+  checkOutSource       String?      @map("check_out_source")
+  /// Why the person checked out early, and how many minutes before shift end (see earlyCheckoutReasonEnabled)
+  earlyCheckoutReason  String?      @map("early_checkout_reason")
+  earlyCheckoutMinutes Int?         @map("early_checkout_minutes")
   /// Last location heartbeat while the session was open (POST /hr/attendance/heartbeat)
-  lastSeenAt            DateTime?    @map("last_seen_at")
-  lastSeenLat           Float?       @map("last_seen_lat")
-  lastSeenLng           Float?       @map("last_seen_lng")
-  lastSeenInside        Boolean?     @map("last_seen_inside")
+  lastSeenAt           DateTime?    @map("last_seen_at")
+  lastSeenLat          Float?       @map("last_seen_lat")
+  lastSeenLng          Float?       @map("last_seen_lng")
+  lastSeenInside       Boolean?     @map("last_seen_inside")
   /// First heartbeat that placed the user outside every office radius; cleared when they come back
-  outsideSince          DateTime?    @map("outside_since")
+  outsideSince         DateTime?    @map("outside_since")
   /// Last "open the app to update your location" push sent for this session
-  lastNudgedAt          DateTime?    @map("last_nudged_at")
-  createdAt             DateTime     @default(now()) @map("created_at")
-  updatedAt             DateTime     @updatedAt @map("updated_at")
-  org                   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  user                  User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastNudgedAt         DateTime?    @map("last_nudged_at")
+  createdAt            DateTime     @default(now()) @map("created_at")
+  updatedAt            DateTime     @updatedAt @map("updated_at")
+  org                  Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user                 User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  locationPings         AttendanceLocationPing[]
-  geofenceEvents        AttendanceGeofenceEvent[]
+  locationPings  AttendanceLocationPing[]
+  geofenceEvents AttendanceGeofenceEvent[]
 
   @@index([userId, date])
   @@index([orgId, date])
@@ -1830,18 +1858,18 @@ model AttendancePolicy {
 // One location ping per heartbeat while a session is open and the org shares
 // live location — powers the manager's live map and per-day trail.
 model AttendanceLocationPing {
-  id        String           @id @default(cuid())
-  orgId     String           @map("org_id")
-  userId    String           @map("user_id")
-  recordId  String           @map("record_id")
-  at        DateTime         @default(now())
-  lat       Float
-  lng       Float
-  accuracy  Float?
-  inside    Boolean?
-  org       Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  record    AttendanceRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  id       String           @id @default(cuid())
+  orgId    String           @map("org_id")
+  userId   String           @map("user_id")
+  recordId String           @map("record_id")
+  at       DateTime         @default(now())
+  lat      Float
+  lng      Float
+  accuracy Float?
+  inside   Boolean?
+  org      Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user     User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  record   AttendanceRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
 
   @@index([orgId, at])
   @@index([userId, at])
@@ -1853,23 +1881,23 @@ model AttendanceLocationPing {
 // never the photos themselves. Biometric data — deleted with the user, and
 // removable by the user or a manager at any time.
 model FaceEnrollment {
-  id          String       @id @default(cuid())
-  orgId       String       @map("org_id")
-  userId      String       @unique @map("user_id")
+  id              String       @id @default(cuid())
+  orgId           String       @map("org_id")
+  userId          String       @unique @map("user_id")
   /// number[][] — each inner array is one 128-dim descriptor sample
-  descriptors Json
-  samples     Int          @default(0)
+  descriptors     Json
+  samples         Int          @default(0)
   /// Small JPEG data URL of one enrolment selfie, shown back to the user/manager as "this is what's enrolled".
-  referenceSelfie String?  @map("reference_selfie")
+  referenceSelfie String?      @map("reference_selfie")
   /// Every enrolment sample image that was kept, as JPEG data URLs. Null for
   /// enrolments created before this column existed (only the single reference
   /// selfie was stored back then) — the UI says so honestly rather than
   /// pretending a full set exists.
-  sampleImages Json?       @map("sample_images")
-  enrolledAt  DateTime     @default(now()) @map("enrolled_at")
-  updatedAt   DateTime     @updatedAt @map("updated_at")
-  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sampleImages    Json?        @map("sample_images")
+  enrolledAt      DateTime     @default(now()) @map("enrolled_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+  org             Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([orgId])
   @@map("face_enrollments")
@@ -1888,26 +1916,26 @@ model FaceEnrollment {
 // handed over to the new FaceEnrollment, which becomes the single source of
 // truth for the employee's live face data.
 model FaceReenrollmentRequest {
-  id       String @id @default(cuid())
-  orgId    String @map("org_id")
-  userId   String @map("user_id")
+  id              String    @id @default(cuid())
+  orgId           String    @map("org_id")
+  userId          String    @map("user_id")
   /// PENDING | APPROVED | REJECTED
-  status   String @default("PENDING")
+  status          String    @default("PENDING")
   /// number[][] — the submitted 128-dim descriptors, NOT active until approved.
-  descriptors Json
+  descriptors     Json
   /// string[] — every submitted sample image as a JPEG data URL, so the
   /// reviewer can actually look at what was captured (descriptors alone
   /// can't be compared by eye).
-  sampleImages Json @map("sample_images")
-  samples      Int     @default(0)
+  sampleImages    Json      @map("sample_images")
+  samples         Int       @default(0)
   /// First submitted image, kept in step with FaceEnrollment.referenceSelfie.
-  referenceSelfie String? @map("reference_selfie")
-  rejectionReason String? @map("rejection_reason")
-  reviewedBy     String?   @map("reviewed_by")
-  reviewedAt     DateTime? @map("reviewed_at")
-  decidedAt      DateTime? @map("decided_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  referenceSelfie String?   @map("reference_selfie")
+  rejectionReason String?   @map("rejection_reason")
+  reviewedBy      String?   @map("reviewed_by")
+  reviewedAt      DateTime? @map("reviewed_at")
+  decidedAt       DateTime? @map("decided_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
 
   org      Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   user     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1921,25 +1949,53 @@ model FaceReenrollmentRequest {
 // ─── HR: Leave Management ───────────────────────────────────────────────────
 
 model LeaveType {
-  id            String         @id @default(cuid())
-  orgId         String         @map("org_id")
-  name          String
-  annualQuota   Int            @default(12) @map("annual_quota") // days per calendar year
-  isPaid        Boolean        @default(true) @map("is_paid")
-  color         String         @default("#6366f1")
-  isActive      Boolean        @default(true) @map("is_active")
+  id                        String                   @id @default(cuid())
+  orgId                     String                   @map("org_id")
+  name                      String
+  annualQuota               Int                      @default(12) @map("annual_quota") // days per calendar year
+  isPaid                    Boolean                  @default(true) @map("is_paid")
+  color                     String                   @default("#6366f1")
+  isActive                  Boolean                  @default(true) @map("is_active")
   /// Unused days roll into next year, up to carryForwardMaxDays; they lapse carryForwardExpiryMonths into the new year (0 = never)
-  carryForward           Boolean @default(false) @map("carry_forward")
-  carryForwardMaxDays    Int     @default(0) @map("carry_forward_max_days")
-  carryForwardExpiryMonths Int   @default(0) @map("carry_forward_expiry_months")
-  allowHalfDay  Boolean        @default(true) @map("allow_half_day")
+  carryForward              Boolean                  @default(false) @map("carry_forward")
+  carryForwardMaxDays       Int                      @default(0) @map("carry_forward_max_days")
+  carryForwardExpiryMonths  Int                      @default(0) @map("carry_forward_expiry_months")
+  allowHalfDay              Boolean                  @default(true) @map("allow_half_day")
   /// Days available before any approval, for LOP-type leave (unpaid, unlimited)
-  isUnlimited   Boolean        @default(false) @map("is_unlimited")
-  createdAt     DateTime       @default(now()) @map("created_at")
-  updatedAt     DateTime       @updatedAt @map("updated_at")
-  org           Organization   @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  leaveRequests LeaveRequest[]
-  balanceAdjustments LeaveBalanceAdjustment[]
+  isUnlimited               Boolean                  @default(false) @map("is_unlimited")
+  // ── Policy rules (defaults keep the old behaviour: no limits) ──
+  /// Apply at least this many calendar days ahead (0 = no notice needed). HR applying on someone's behalf is exempt.
+  minNoticeDays             Int                      @default(0) @map("min_notice_days")
+  /// Longest single request in days (0 = no limit)
+  maxConsecutiveDays        Int                      @default(0) @map("max_consecutive_days")
+  /// May the employee apply for days already past?
+  allowBackdated            Boolean                  @default(true) @map("allow_backdated")
+  /// How far back, in days (0 = no limit). Only used when allowBackdated.
+  backdatedMaxDays          Int                      @default(0) @map("backdated_max_days")
+  /// A document (e.g. medical certificate) must be attached before approval when the request is longer than this (0 = never)
+  documentRequiredAfterDays Int                      @default(0) @map("document_required_after_days")
+  /// Sandwich rule: weekly offs / holidays falling between leave days count as leave
+  sandwichRule              Boolean                  @default(false) @map("sandwich_rule")
+  /// ANNUAL = whole quota on 1 January; MONTHLY = quota/12 earned each month
+  accrual                   String                   @default("ANNUAL") @map("accrual")
+  /// Joining mid-year gets the quota pro rata from the joining month
+  prorateFirstYear          Boolean                  @default(false) @map("prorate_first_year")
+  /// false = can't be taken while the employee is on probation
+  allowedDuringProbation    Boolean                  @default(true) @map("allowed_during_probation")
+  /// MANAGER = reporting line decides; MANAGER_HR = then HR; TWO_LEVEL = manager, then the manager's manager
+  approvalFlow              String                   @default("MANAGER") @map("approval_flow")
+  /// Comp-off type: credited by approved "worked on a holiday / weekly off" requests
+  isCompOff                 Boolean                  @default(false) @map("is_comp_off")
+  /// Comp-off credits lapse after this many days (0 = never)
+  compOffExpiryDays         Int                      @default(90) @map("comp_off_expiry_days")
+  /// HR may pay out unused days
+  encashable                Boolean                  @default(false) @map("encashable")
+  createdAt                 DateTime                 @default(now()) @map("created_at")
+  updatedAt                 DateTime                 @updatedAt @map("updated_at")
+  org                       Organization             @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  leaveRequests             LeaveRequest[]
+  balanceAdjustments        LeaveBalanceAdjustment[]
+  quotaHistory              LeaveQuotaHistory[]
 
   @@unique([orgId, name])
   @@index([orgId])
@@ -1947,31 +2003,41 @@ model LeaveType {
 }
 
 model LeaveRequest {
-  id              String       @id @default(cuid())
-  orgId           String       @map("org_id")
-  userId          String       @map("user_id")
-  leaveTypeId     String       @map("leave_type_id")
-  startDate       DateTime     @db.Date @map("start_date")
-  endDate         DateTime     @db.Date @map("end_date")
-  days            Decimal      @db.Decimal(5, 1) // inclusive count; 0.5 for a half day
-  halfDay         Boolean      @default(false) @map("half_day")
-  halfDayPeriod   String?      @map("half_day_period") // AM | PM
-  reason          String?
-  status          String       @default("PENDING") @map("status") // PENDING | APPROVED | REJECTED | CANCELLED
+  id                  String          @id @default(cuid())
+  orgId               String          @map("org_id")
+  userId              String          @map("user_id")
+  leaveTypeId         String          @map("leave_type_id")
+  startDate           DateTime        @map("start_date") @db.Date
+  endDate             DateTime        @map("end_date") @db.Date
+  days                Decimal         @db.Decimal(5, 1) // inclusive count; 0.5 for a half day
+  halfDay             Boolean         @default(false) @map("half_day")
+  halfDayPeriod       String?         @map("half_day_period") // AM | PM
+  reason              String?
+  status              String          @default("PENDING") @map("status") // PENDING | APPROVED | REJECTED | CANCELLED
   /// Set when a manager applied on the employee's behalf
-  appliedBy       String?      @map("applied_by")
-  decidedBy       String?      @map("decided_by")
-  decidedAt       DateTime?    @map("decided_at")
-  rejectionReason String?      @map("rejection_reason")
-  cancelledBy     String?      @map("cancelled_by")
-  cancelledAt     DateTime?    @map("cancelled_at")
-  cancelReason    String?      @map("cancel_reason")
-  createdAt       DateTime     @default(now()) @map("created_at")
-  updatedAt       DateTime     @updatedAt @map("updated_at")
-  org             Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  user            User         @relation("LeaveRequester", fields: [userId], references: [id], onDelete: Cascade)
-  decider         User?        @relation("LeaveDecider", fields: [decidedBy], references: [id])
-  leaveType       LeaveType    @relation(fields: [leaveTypeId], references: [id])
+  appliedBy           String?         @map("applied_by")
+  /// The person the employee chose to send the request to (manager, team lead, department head, HR…). Null = reporting manager.
+  sentToId            String?         @map("sent_to_id")
+  decidedBy           String?         @map("decided_by")
+  decidedAt           DateTime?       @map("decided_at")
+  rejectionReason     String?         @map("rejection_reason")
+  cancelledBy         String?         @map("cancelled_by")
+  cancelledAt         DateTime?       @map("cancelled_at")
+  cancelReason        String?         @map("cancel_reason")
+  /// Which approval step a PENDING request is waiting on (1 = reporting manager)
+  approvalLevel       Int             @default(1) @map("approval_level")
+  /// Employee asked to cancel approved leave: PENDING while waiting, REJECTED if refused (cleared when approved → CANCELLED)
+  cancelRequestStatus String?         @map("cancel_request_status")
+  cancelRequestedAt   DateTime?       @map("cancel_requested_at")
+  cancelRequestReason String?         @map("cancel_request_reason")
+  cancelDecisionNote  String?         @map("cancel_decision_note")
+  createdAt           DateTime        @default(now()) @map("created_at")
+  updatedAt           DateTime        @updatedAt @map("updated_at")
+  org                 Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user                User            @relation("LeaveRequester", fields: [userId], references: [id], onDelete: Cascade)
+  decider             User?           @relation("LeaveDecider", fields: [decidedBy], references: [id])
+  leaveType           LeaveType       @relation(fields: [leaveTypeId], references: [id])
+  approvals           LeaveApproval[]
 
   @@index([orgId, userId])
   @@index([orgId, status])
@@ -1987,6 +2053,12 @@ model LeaveBalanceAdjustment {
   year        Int
   days        Decimal      @db.Decimal(5, 1)
   reason      String?
+  /// MANUAL | COMP_OFF (credit for working a holiday / weekly off) | ENCASHMENT (days paid out, negative)
+  kind        String       @default("MANUAL")
+  /// COMP_OFF credits lapse after this date
+  expiresOn   DateTime?    @map("expires_on") @db.Date
+  /// The attendance request that earned a COMP_OFF credit
+  sourceId    String?      @map("source_id")
   createdBy   String       @map("created_by")
   createdAt   DateTime     @default(now()) @map("created_at")
   org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
@@ -2007,43 +2079,57 @@ model LeaveBalanceAdjustment {
 // overtime minutes, which payroll (phase 3) consumes.
 
 model AttendancePolicyGroup {
-  id                      String       @id @default(cuid())
-  orgId                   String       @map("org_id")
-  name                    String
-  isDefault               Boolean      @default(false) @map("is_default")
-  isActive                Boolean      @default(true) @map("is_active")
+  id                              String          @id @default(cuid())
+  orgId                           String          @map("org_id")
+  name                            String
+  isDefault                       Boolean         @default(false) @map("is_default")
+  isActive                        Boolean         @default(true) @map("is_active")
   /// Shift timing, local to the org/location timezone, "HH:mm"
-  shiftStart              String       @default("09:00") @map("shift_start")
-  shiftEnd                String       @default("18:00") @map("shift_end")
+  shiftStart                      String          @default("09:00") @map("shift_start")
+  shiftEnd                        String          @default("18:00") @map("shift_end")
   /// Override the org timezone for this group (e.g. a branch abroad)
-  timezone                String?
+  timezone                        String?
   /// Arrivals up to this many minutes after shiftStart are on time
-  graceMinutes            Int          @default(15) @map("grace_minutes")
+  graceMinutes                    Int             @default(15) @map("grace_minutes")
   /// Ordered bands after grace: [{ untilMinutes: 60, status: "LATE" }, { untilMinutes: 180, status: "HALF_DAY" }, { untilMinutes: null, status: "ABSENT" }]
-  lateBands               Json?        @map("late_bands")
+  lateBands                       Json?           @map("late_bands")
   /// Minimum worked minutes for a full / half day; below half = ABSENT (unless leave/holiday)
-  minFullDayMinutes       Int          @default(480) @map("min_full_day_minutes")
-  minHalfDayMinutes       Int          @default(240) @map("min_half_day_minutes")
+  minFullDayMinutes               Int             @default(480) @map("min_full_day_minutes")
+  minHalfDayMinutes               Int             @default(240) @map("min_half_day_minutes")
   /// Leaving earlier than shiftEnd − grace flags EARLY; earlyDepartureStatus decides its effect (NONE | HALF_DAY)
-  earlyDepartureGraceMinutes Int       @default(15) @map("early_departure_grace_minutes")
-  earlyDepartureStatus    String       @default("NONE") @map("early_departure_status")
+  earlyDepartureGraceMinutes      Int             @default(15) @map("early_departure_grace_minutes")
+  earlyDepartureStatus            String          @default("NONE") @map("early_departure_status")
   /// Overtime counts after shiftEnd + this many minutes; 0 = OT off
-  overtimeAfterMinutes    Int          @default(0) @map("overtime_after_minutes")
-  overtimeMinMinutes      Int          @default(30) @map("overtime_min_minutes")
+  overtimeAfterMinutes            Int             @default(0) @map("overtime_after_minutes")
+  overtimeMinMinutes              Int             @default(30) @map("overtime_min_minutes")
   /// Late-arrival policy: lates beyond lateAllowedPerMonth convert — every lateConversionEvery extra lates = one lateConversionUnit (HALF_DAY | LOP | NONE)
-  lateAllowedPerMonth     Int          @default(3) @map("late_allowed_per_month")
-  lateConversionEvery     Int          @default(3) @map("late_conversion_every")
-  lateConversionUnit      String       @default("HALF_DAY") @map("late_conversion_unit")
+  lateAllowedPerMonth             Int             @default(3) @map("late_allowed_per_month")
+  lateConversionEvery             Int             @default(3) @map("late_conversion_every")
+  lateConversionUnit              String          @default("HALF_DAY") @map("late_conversion_unit")
+  /// Forgive a late arrival when the person still works the full-day hours
+  /// (came 1h late, left 1h late): the day counts as PRESENT, not LATE, so it
+  /// neither cuts pay nor counts toward the monthly late allowance.
+  lateWaivedIfHoursMet            Boolean         @default(false) @map("late_waived_if_hours_met")
+  /// Late warnings: each "Late" arrival in a month is a warning (1 of N…); once
+  /// past lateWarningLimit, that late day itself counts as lateWarningAction
+  /// (HALF_DAY | ABSENT). Replaces the monthly conversion above while on.
+  lateWarningEnabled              Boolean         @default(false) @map("late_warning_enabled")
+  lateWarningLimit                Int             @default(3) @map("late_warning_limit")
+  lateWarningAction               String          @default("HALF_DAY") @map("late_warning_action")
+  /// Checking out more than earlyCheckoutReasonMinutes before shift end needs a
+  /// reason, which goes to the reporting manager, team lead(s) and HR.
+  earlyCheckoutReasonEnabled      Boolean         @default(false) @map("early_checkout_reason_enabled")
+  earlyCheckoutReasonMinutes      Int             @default(10) @map("early_checkout_reason_minutes")
   /// Weekly offs as weekday numbers, 0 = Sunday … 6 = Saturday
-  weeklyOffs              Int[]        @default([0, 6]) @map("weekly_offs")
+  weeklyOffs                      Int[]           @default([0, 6]) @map("weekly_offs")
   /// Missing check-out: assume shiftEnd (true) or count as ABSENT for the day (false)
-  assumeShiftEndOnMissingCheckout Boolean @default(false) @map("assume_shift_end_on_missing_checkout")
+  assumeShiftEndOnMissingCheckout Boolean         @default(false) @map("assume_shift_end_on_missing_checkout")
   /// { departmentIds, locationIds, employmentTypes, userIds }
-  applicability           Json?
-  createdAt               DateTime     @default(now()) @map("created_at")
-  updatedAt               DateTime     @updatedAt @map("updated_at")
-  org                     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  days                    AttendanceDay[]
+  applicability                   Json?
+  createdAt                       DateTime        @default(now()) @map("created_at")
+  updatedAt                       DateTime        @updatedAt @map("updated_at")
+  org                             Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  days                            AttendanceDay[]
 
   @@index([orgId])
   @@map("attendance_policy_groups")
@@ -2082,30 +2168,30 @@ enum AttendanceStatus {
 /// by the engine; MANUAL rows were set by an admin and are never overwritten
 /// by recomputation. Every manual change is recorded in AttendanceAudit.
 model AttendanceDay {
-  id              String           @id @default(cuid())
-  orgId           String           @map("org_id")
-  userId          String           @map("user_id")
-  date            DateTime         @db.Date
+  id              String                 @id @default(cuid())
+  orgId           String                 @map("org_id")
+  userId          String                 @map("user_id")
+  date            DateTime               @db.Date
   status          AttendanceStatus
-  source          String           @default("COMPUTED") // COMPUTED | MANUAL
-  policyGroupId   String?          @map("policy_group_id")
-  firstInAt       DateTime?        @map("first_in_at")
-  lastOutAt       DateTime?        @map("last_out_at")
-  workedMinutes   Int              @default(0) @map("worked_minutes")
-  lateMinutes     Int              @default(0) @map("late_minutes")
-  earlyMinutes    Int              @default(0) @map("early_minutes")
-  overtimeMinutes Int              @default(0) @map("overtime_minutes")
+  source          String                 @default("COMPUTED") // COMPUTED | MANUAL
+  policyGroupId   String?                @map("policy_group_id")
+  firstInAt       DateTime?              @map("first_in_at")
+  lastOutAt       DateTime?              @map("last_out_at")
+  workedMinutes   Int                    @default(0) @map("worked_minutes")
+  lateMinutes     Int                    @default(0) @map("late_minutes")
+  earlyMinutes    Int                    @default(0) @map("early_minutes")
+  overtimeMinutes Int                    @default(0) @map("overtime_minutes")
   /// Paid fraction of the day for payroll: 1, 0.5 or 0
-  paidFraction    Decimal          @default(1) @db.Decimal(3, 2) @map("paid_fraction")
-  leaveRequestId  String?          @map("leave_request_id")
+  paidFraction    Decimal                @default(1) @map("paid_fraction") @db.Decimal(3, 2)
+  leaveRequestId  String?                @map("leave_request_id")
   /// Why the engine chose the status ("arrived 74 min late", "worked 3h50 < 4h half-day minimum")
   reason          String?
   notes           String?
-  updatedBy       String?          @map("updated_by")
-  createdAt       DateTime         @default(now()) @map("created_at")
-  updatedAt       DateTime         @updatedAt @map("updated_at")
-  org             Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  updatedBy       String?                @map("updated_by")
+  createdAt       DateTime               @default(now()) @map("created_at")
+  updatedAt       DateTime               @updatedAt @map("updated_at")
+  org             Organization           @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user            User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
   policyGroup     AttendancePolicyGroup? @relation(fields: [policyGroupId], references: [id], onDelete: SetNull)
 
   @@unique([userId, date])
@@ -2117,11 +2203,11 @@ model AttendanceDay {
 model AttendanceAudit {
   id         String       @id @default(cuid())
   orgId      String       @map("org_id")
-  userId     String       @map("user_id")     // the employee affected
+  userId     String       @map("user_id") // the employee affected
   date       DateTime?    @db.Date
   entityType String       @map("entity_type") // ATTENDANCE_DAY | ATTENDANCE_RECORD | LEAVE_REQUEST | LEAVE_BALANCE
   entityId   String?      @map("entity_id")
-  action     String       // MARK | CORRECT | REGULARISE | TIME_EDIT | LEAVE_APPLY_ON_BEHALF | LEAVE_CANCEL | LEAVE_MODIFY | CONVERT_TO_LEAVE | BALANCE_ADJUST
+  action     String // MARK | CORRECT | REGULARISE | TIME_EDIT | LEAVE_APPLY_ON_BEHALF | LEAVE_CANCEL | LEAVE_MODIFY | CONVERT_TO_LEAVE | BALANCE_ADJUST
   before     Json?
   after      Json?
   reason     String?
@@ -2144,20 +2230,20 @@ model AttendanceAudit {
 // they were generated (Payslip.salaryStructureId, onDelete: SetNull) — only
 // one row per (orgId, userId) has isActive true at a time.
 model SalaryStructure {
-  id              String   @id @default(cuid())
-  orgId           String   @map("org_id")
-  userId          String   @map("user_id")
-  basic           Decimal  @db.Decimal(12, 2)
-  hra             Decimal  @default(0) @db.Decimal(12, 2)
-  allowances      Decimal  @default(0) @db.Decimal(12, 2)
+  id              String       @id @default(cuid())
+  orgId           String       @map("org_id")
+  userId          String       @map("user_id")
+  basic           Decimal      @db.Decimal(12, 2)
+  hra             Decimal      @default(0) @db.Decimal(12, 2)
+  allowances      Decimal      @default(0) @db.Decimal(12, 2)
   // Employer/employee provident-fund contribution, as a % of basic.
-  pfPercent       Decimal  @default(12) @db.Decimal(5, 2) @map("pf_percent")
-  professionalTax Decimal  @default(0) @db.Decimal(12, 2) @map("professional_tax")
-  otherDeductions Decimal  @default(0) @db.Decimal(12, 2) @map("other_deductions")
-  effectiveFrom   DateTime @db.Date @map("effective_from")
-  isActive        Boolean  @default(true) @map("is_active")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  pfPercent       Decimal      @default(12) @map("pf_percent") @db.Decimal(5, 2)
+  professionalTax Decimal      @default(0) @map("professional_tax") @db.Decimal(12, 2)
+  otherDeductions Decimal      @default(0) @map("other_deductions") @db.Decimal(12, 2)
+  effectiveFrom   DateTime     @map("effective_from") @db.Date
+  isActive        Boolean      @default(true) @map("is_active")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
   org             Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   payslips        Payslip[]
@@ -2172,21 +2258,21 @@ model SalaryStructure {
 // constraint below — corrections happen on the individual Payslip rows, not
 // by re-running the whole month.
 model PayrollRun {
-  id             String   @id @default(cuid())
-  orgId          String   @map("org_id")
+  id             String        @id @default(cuid())
+  orgId          String        @map("org_id")
   /// Month/year of the period start (kept for display and legacy uniqueness of monthly runs)
   month          Int // 1-12
   year           Int
-  payrollCycleId String?  @map("payroll_cycle_id")
-  periodStart    DateTime? @db.Date @map("period_start")
-  periodEnd      DateTime? @db.Date @map("period_end")
+  payrollCycleId String?       @map("payroll_cycle_id")
+  periodStart    DateTime?     @map("period_start") @db.Date
+  periodEnd      DateTime?     @map("period_end") @db.Date
   /// DRAFT (computed, under review) → PROCESSED (finalised, payslips issued) → PAID
-  status         String   @default("PROCESSED") @map("status")
-  runBy          String   @map("run_by")
-  runAt          DateTime @default(now()) @map("run_at")
-  finalizedAt    DateTime? @map("finalized_at")
+  status         String        @default("PROCESSED") @map("status")
+  runBy          String        @map("run_by")
+  runAt          DateTime      @default(now()) @map("run_at")
+  finalizedAt    DateTime?     @map("finalized_at")
   /// ATTENDANCE: paid/LOP/OT days come from the attendance register; CALENDAR: every day paid
-  attendanceMode String   @default("ATTENDANCE") @map("attendance_mode")
+  attendanceMode String        @default("ATTENDANCE") @map("attendance_mode")
   org            Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
   runByUser      User          @relation("PayrollRunCreator", fields: [runBy], references: [id])
   payrollCycle   PayrollCycle? @relation(fields: [payrollCycleId], references: [id], onDelete: SetNull)
@@ -2201,49 +2287,49 @@ model PayrollRun {
 // SalaryStructure at generation time (not live-computed), so a later edit to
 // the structure never rewrites history.
 model Payslip {
-  id                String    @id @default(cuid())
-  orgId             String    @map("org_id")
-  userId            String    @map("user_id")
-  payrollRunId      String    @map("payroll_run_id")
-  salaryStructureId String?   @map("salary_structure_id")
+  id                    String    @id @default(cuid())
+  orgId                 String    @map("org_id")
+  userId                String    @map("user_id")
+  payrollRunId          String    @map("payroll_run_id")
+  salaryStructureId     String?   @map("salary_structure_id")
   // Sequential per-org display number, e.g. "PAY-2026-08-0001" — same
   // count-then-format approach as Invoice.invoiceNumber.
-  payslipNumber     String    @map("payslip_number")
-  month             Int
-  year              Int
-  basic             Decimal   @db.Decimal(12, 2)
-  hra               Decimal   @db.Decimal(12, 2)
-  allowances        Decimal   @db.Decimal(12, 2)
-  grossPay          Decimal   @db.Decimal(12, 2) @map("gross_pay")
-  pf                Decimal   @db.Decimal(12, 2)
-  professionalTax   Decimal   @db.Decimal(12, 2) @map("professional_tax")
-  otherDeductions   Decimal   @db.Decimal(12, 2) @map("other_deductions")
-  totalDeductions   Decimal   @db.Decimal(12, 2) @map("total_deductions")
-  netPay            Decimal   @db.Decimal(12, 2) @map("net_pay")
-  status            String    @default("GENERATED") @map("status") // DRAFT | GENERATED | PAID
-  paidAt            DateTime? @map("paid_at")
-  createdAt         DateTime  @default(now()) @map("created_at")
+  payslipNumber         String    @map("payslip_number")
+  month                 Int
+  year                  Int
+  basic                 Decimal   @db.Decimal(12, 2)
+  hra                   Decimal   @db.Decimal(12, 2)
+  allowances            Decimal   @db.Decimal(12, 2)
+  grossPay              Decimal   @map("gross_pay") @db.Decimal(12, 2)
+  pf                    Decimal   @db.Decimal(12, 2)
+  professionalTax       Decimal   @map("professional_tax") @db.Decimal(12, 2)
+  otherDeductions       Decimal   @map("other_deductions") @db.Decimal(12, 2)
+  totalDeductions       Decimal   @map("total_deductions") @db.Decimal(12, 2)
+  netPay                Decimal   @map("net_pay") @db.Decimal(12, 2)
+  status                String    @default("GENERATED") @map("status") // DRAFT | GENERATED | PAID
+  paidAt                DateTime? @map("paid_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
   // ── Configurable payroll (component-based) ──
-  employeeSalaryId  String?   @map("employee_salary_id")
-  periodStart       DateTime? @db.Date @map("period_start")
-  periodEnd         DateTime? @db.Date @map("period_end")
-  currency          String    @default("INR")
-  workingDays       Decimal?  @db.Decimal(5, 2) @map("working_days")
-  presentDays       Decimal?  @db.Decimal(5, 2) @map("present_days")
-  paidDays          Decimal?  @db.Decimal(5, 2) @map("paid_days")
-  leaveDays         Decimal?  @db.Decimal(5, 2) @map("leave_days")
-  lopDays           Decimal?  @db.Decimal(5, 2) @map("lop_days")
-  halfDays          Decimal?  @db.Decimal(5, 2) @map("half_days")
-  overtimeHours     Decimal?  @db.Decimal(6, 2) @map("overtime_hours")
-  totalEarnings     Decimal?  @db.Decimal(12, 2) @map("total_earnings")
-  totalReimbursements Decimal? @db.Decimal(12, 2) @map("total_reimbursements")
-  employerContributions Decimal? @db.Decimal(12, 2) @map("employer_contributions")
+  employeeSalaryId      String?   @map("employee_salary_id")
+  periodStart           DateTime? @map("period_start") @db.Date
+  periodEnd             DateTime? @map("period_end") @db.Date
+  currency              String    @default("INR")
+  workingDays           Decimal?  @map("working_days") @db.Decimal(5, 2)
+  presentDays           Decimal?  @map("present_days") @db.Decimal(5, 2)
+  paidDays              Decimal?  @map("paid_days") @db.Decimal(5, 2)
+  leaveDays             Decimal?  @map("leave_days") @db.Decimal(5, 2)
+  lopDays               Decimal?  @map("lop_days") @db.Decimal(5, 2)
+  halfDays              Decimal?  @map("half_days") @db.Decimal(5, 2)
+  overtimeHours         Decimal?  @map("overtime_hours") @db.Decimal(6, 2)
+  totalEarnings         Decimal?  @map("total_earnings") @db.Decimal(12, 2)
+  totalReimbursements   Decimal?  @map("total_reimbursements") @db.Decimal(12, 2)
+  employerContributions Decimal?  @map("employer_contributions") @db.Decimal(12, 2)
   /// Snapshot of the attendance/leave inputs used, for the review screen
-  attendanceSummary Json?     @map("attendance_summary")
+  attendanceSummary     Json?     @map("attendance_summary")
   /// Template pinned at finalise time so a later template edit does not restyle issued payslips
-  templateId        String?   @map("template_id")
+  templateId            String?   @map("template_id")
   /// Set when the payslip was emailed to the employee
-  emailedAt         DateTime? @map("emailed_at")
+  emailedAt             DateTime? @map("emailed_at")
 
   org             Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
   user            User             @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -2264,33 +2350,33 @@ model Payslip {
 // as OrgBranding; GET /hr/payroll/template returns sensible defaults when no
 // row exists yet so the print view always has something to render.
 model PayslipTemplate {
-  id             String   @id @default(cuid())
-  orgId          String   @map("org_id")
+  id             String       @id @default(cuid())
+  orgId          String       @map("org_id")
   /// Several per org (phase 4): "Head office", "Contractors", …
-  name           String   @default("Default")
+  name           String       @default("Default")
   /// STANDARD | MODERN | MINIMAL | DETAILED | COMPACT | CORPORATE | BRANCH | STATEMENT — see utils/payslipRender.ts
-  layout         String   @default("STANDARD")
-  isDefault      Boolean  @default(true) @map("is_default")
-  isActive       Boolean  @default(true) @map("is_active")
-  companyName    String?  @map("company_name")
-  companyAddress String?  @map("company_address")
-  logoUrl        String?  @map("logo_url")
-  primaryColor   String   @default("#2563eb") @map("primary_color")
-  accentColor    String?  @map("accent_color")
+  layout         String       @default("STANDARD")
+  isDefault      Boolean      @default(true) @map("is_default")
+  isActive       Boolean      @default(true) @map("is_active")
+  companyName    String?      @map("company_name")
+  companyAddress String?      @map("company_address")
+  logoUrl        String?      @map("logo_url")
+  primaryColor   String       @default("#2563eb") @map("primary_color")
+  accentColor    String?      @map("accent_color")
   /// Title printed on the document ("Payslip", "Salary Statement")
-  headerTitle    String   @default("Payslip") @map("header_title")
-  headerNote     String?  @map("header_note")
-  footerNote     String?  @map("footer_note")
-  showSignature  Boolean  @default(true) @map("show_signature")
-  signatureLabel String   @default("Authorized Signatory") @map("signature_label")
-  signatoryName  String?  @map("signatory_name")
-  signatureUrl   String?  @map("signature_url")
+  headerTitle    String       @default("Payslip") @map("header_title")
+  headerNote     String?      @map("header_note")
+  footerNote     String?      @map("footer_note")
+  showSignature  Boolean      @default(true) @map("show_signature")
+  signatureLabel String       @default("Authorized Signatory") @map("signature_label")
+  signatoryName  String?      @map("signatory_name")
+  signatureUrl   String?      @map("signature_url")
   /// Which optional blocks/fields print — keys in PAYSLIP_FIELDS (utils/payslipRender.ts)
-  showFields     Json?    @map("show_fields")
+  showFields     Json?        @map("show_fields")
   /// { departmentIds, locationIds, employmentTypes } — first matching non-default template wins
   applicability  Json?
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
   org            Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   payslips       Payslip[]
 
@@ -2313,41 +2399,41 @@ enum SalaryComponentCategory {
 }
 
 enum SalaryCalcType {
-  FIXED     // amount per period
-  PERCENT   // percent of another component / BASIC / GROSS
-  FORMULA   // expression over component codes and payroll variables
+  FIXED // amount per period
+  PERCENT // percent of another component / BASIC / GROSS
+  FORMULA // expression over component codes and payroll variables
 }
 
 model SalaryComponent {
-  id             String                  @id @default(cuid())
-  orgId          String                  @map("org_id")
+  id              String                  @id @default(cuid())
+  orgId           String                  @map("org_id")
   /// Stable identifier used in formulas and payslip lines, e.g. "BASIC", "HRA", "PF_EMP"
-  code           String
-  name           String
-  category       SalaryComponentCategory
-  calcType       SalaryCalcType          @default(FIXED) @map("calc_type")
+  code            String
+  name            String
+  category        SalaryComponentCategory
+  calcType        SalaryCalcType          @default(FIXED) @map("calc_type")
   /// FIXED: default amount per period (per-employee override usual)
-  amount         Decimal?                @db.Decimal(12, 2)
+  amount          Decimal?                @db.Decimal(12, 2)
   /// PERCENT: percent of `percentOf` (a component code, or BASIC / GROSS_EARNINGS / CTC)
-  percent        Decimal?                @db.Decimal(7, 3)
-  percentOf      String?                 @map("percent_of")
+  percent         Decimal?                @db.Decimal(7, 3)
+  percentOf       String?                 @map("percent_of")
   /// FORMULA: e.g. "min(BASIC * 0.12, 1800)" — see payrollEngine.ts for the grammar
-  formula        String?
+  formula         String?
   /// Statutory preset key (PF_EMP, PF_EMPLOYER, ESI_EMP, ESI_EMPLOYER, PT, TDS) with org-editable config
-  statutory      String?
-  statutoryConfig Json?                  @map("statutory_config")
+  statutory       String?
+  statutoryConfig Json?                   @map("statutory_config")
   /// Prorate by paid days / working days (attendance-linked) — off for e.g. reimbursements
-  prorate        Boolean                 @default(true)
-  taxable        Boolean                 @default(true)
-  showOnPayslip  Boolean                 @default(true) @map("show_on_payslip")
-  displayOrder   Int                     @default(0) @map("display_order")
-  isActive       Boolean                 @default(true) @map("is_active")
+  prorate         Boolean                 @default(true)
+  taxable         Boolean                 @default(true)
+  showOnPayslip   Boolean                 @default(true) @map("show_on_payslip")
+  displayOrder    Int                     @default(0) @map("display_order")
+  isActive        Boolean                 @default(true) @map("is_active")
   /// Who the component applies to. Empty lists = everyone.
   /// { departmentIds: [], locationIds: [], designations: [], employmentTypes: [], userIds: [] }
-  applicability  Json?
-  createdAt      DateTime                @default(now()) @map("created_at")
-  updatedAt      DateTime                @updatedAt @map("updated_at")
-  org            Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  applicability   Json?
+  createdAt       DateTime                @default(now()) @map("created_at")
+  updatedAt       DateTime                @updatedAt @map("updated_at")
+  org             Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@unique([orgId, code])
   @@index([orgId, isActive])
@@ -2370,7 +2456,7 @@ model PayrollCycle {
   name         String
   frequency    PayrollFrequency @default(MONTHLY)
   startWeekday Int?             @map("start_weekday")
-  anchorDate   DateTime?        @db.Date @map("anchor_date")
+  anchorDate   DateTime?        @map("anchor_date") @db.Date
   lengthDays   Int?             @map("length_days")
   isDefault    Boolean          @default(false) @map("is_default")
   isActive     Boolean          @default(true) @map("is_active")
@@ -2394,10 +2480,10 @@ model EmployeeSalary {
   payrollCycleId String?       @map("payroll_cycle_id")
   currency       String        @default("INR")
   /// Optional annual CTC for display / CTC-based formulas
-  ctcAnnual      Decimal?      @db.Decimal(14, 2) @map("ctc_annual")
+  ctcAnnual      Decimal?      @map("ctc_annual") @db.Decimal(14, 2)
   /// { "<CODE>": { amount?: number, percent?: number, formula?: string, enabled?: boolean } }
   overrides      Json          @default("{}")
-  effectiveFrom  DateTime      @db.Date @map("effective_from")
+  effectiveFrom  DateTime      @map("effective_from") @db.Date
   isActive       Boolean       @default(true) @map("is_active")
   notes          String?
   createdAt      DateTime      @default(now()) @map("created_at")
@@ -2451,7 +2537,7 @@ model Invoice {
   status        String        @default("DRAFT") // DRAFT | SENT | PAID | OVERDUE | VOID
   issueDate     DateTime      @default(now()) @map("issue_date")
   dueDate       DateTime?     @map("due_date")
-  taxRate       Decimal       @default(0) @db.Decimal(5, 2) @map("tax_rate") // percent
+  taxRate       Decimal       @default(0) @map("tax_rate") @db.Decimal(5, 2) // percent
   notes         String?
   paidAt        DateTime?     @map("paid_at")
   createdBy     String        @map("created_by")
@@ -2591,6 +2677,7 @@ enum EntityType {
   APPROVAL_REQUEST
   DEPARTMENT
   INVOICE
+  LEAVE_REQUEST
 }
 
 enum NotificationType {
@@ -2608,7 +2695,7 @@ model BusinessContext {
   orgId          String       @unique @map("org_id")
   industry       String?
   companyDesc    String?      @map("company_desc")
-  terminology    Json?        // Record<string, string> — custom term → definition, fed into AI prompts only
+  terminology    Json? // Record<string, string> — custom term → definition, fed into AI prompts only
   // UI-facing relabeling, distinct from `terminology` above: that field only
   // ever flavors AI prompt text, it was never read by the React UI. This one
   // actually drives what the product displays — shape is
@@ -2650,9 +2737,9 @@ model CustomScript {
   name        String
   description String?
   entityType  String       @map("entity_type") // ticket | contact | deal | lead | asset | global
-  trigger     String       // onLoad | onChange | onSubmit | onValidate | onFieldChange
+  trigger     String // onLoad | onChange | onSubmit | onValidate | onFieldChange
   fieldTarget String?      @map("field_target") // specific field name, null = entity-level
-  script      String       // sandboxed JS — runs in ScriptEngine
+  script      String // sandboxed JS — runs in ScriptEngine
   isActive    Boolean      @default(true) @map("is_active")
   createdAt   DateTime     @default(now()) @map("created_at")
   updatedAt   DateTime     @updatedAt @map("updated_at")
@@ -2675,7 +2762,7 @@ model BackgroundJob {
   // ever be blocked by a constraint. orgId here is purely informational, for
   // filtering the admin "Failed Jobs" panel to one org.
   orgId         String?   @map("org_id")
-  type          String    // 'send_email' | 'slack_webhook' | 'teams_webhook' | 'web_push'
+  type          String // 'send_email' | 'slack_webhook' | 'teams_webhook' | 'web_push'
   payload       Json
   status        String    @default("PENDING") // PENDING | PROCESSING | COMPLETED | FAILED
   attempts      Int       @default(0)
@@ -2783,6 +2870,111 @@ model Department {
 /// stays exactly what it was — an attendance geo-fence with a radius and an
 /// IP allowlist. A Location is the HR/asset concept ("Hyderabad Office") and
 /// may have zero or many geo-fences attached to it via OfficeLocation.locationId.
+enum WorkReportType {
+  DAILY
+  WEEKLY
+}
+
+enum WorkReportStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  CHANGES_REQUESTED
+}
+
+/// A daily or weekly work report that travels up the reporting line:
+/// Team Member → Team Lead → Manager → … Written by `employee`, reviewed by
+/// `reviewer` (the author's reporting manager at the moment of submitting).
+/// Everyone higher up the chain can read it; HR / org-wide roles see all.
+model WorkReport {
+  id               String           @id @default(cuid())
+  orgId            String           @map("org_id")
+  employeeId       String           @map("employee_id")
+  type             WorkReportType   @default(DAILY)
+  /// The day (DAILY) or the Monday of the week (WEEKLY) the report covers.
+  periodStart      DateTime         @map("period_start") @db.Date
+  summary          String
+  plans            String?
+  blockers         String?
+  hoursWorked      Float?           @map("hours_worked")
+  status           WorkReportStatus @default(DRAFT)
+  submittedAt      DateTime?        @map("submitted_at")
+  reviewerId       String?          @map("reviewer_id")
+  reviewedAt       DateTime?        @map("reviewed_at")
+  reviewedByUserId String?          @map("reviewed_by_user_id")
+  reviewComment    String?          @map("review_comment")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  org      Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  employee Employee     @relation("WorkReportAuthor", fields: [employeeId], references: [id], onDelete: Cascade)
+  reviewer Employee?    @relation("WorkReportReviewer", fields: [reviewerId], references: [id], onDelete: SetNull)
+
+  @@unique([employeeId, type, periodStart])
+  @@index([orgId, periodStart])
+  @@index([reviewerId, status])
+  @@map("work_reports")
+}
+
+enum OrgEventCategory {
+  COMPANY
+  MEETING
+  TRAINING
+  CELEBRATION
+  DEADLINE
+  OTHER
+}
+
+/// An entry HR puts on the organization calendar (town hall, training,
+/// office party, deadline). Holidays stay in their own table because the
+/// attendance and payroll engines read them; the calendar feed merges both.
+model OrgEvent {
+  id            String           @id @default(cuid())
+  orgId         String           @map("org_id")
+  title         String
+  description   String?
+  category      OrgEventCategory @default(COMPANY)
+  startDate     DateTime         @map("start_date") @db.Date
+  endDate       DateTime         @map("end_date") @db.Date
+  allDay        Boolean          @default(true) @map("all_day")
+  /// "HH:MM", local office time; only when allDay = false
+  startTime     String?          @map("start_time")
+  endTime       String?          @map("end_time")
+  venue         String?
+  /// Empty = everyone. Otherwise only people in these departments / locations see it.
+  departmentIds String[]         @default([]) @map("department_ids")
+  locationIds   String[]         @default([]) @map("location_ids")
+  createdBy     String           @map("created_by")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, startDate])
+  @@map("org_events")
+}
+
+/// Seniority ladder of job titles, e.g. CEO → CTO → HR Manager → Senior
+/// Manager → Manager → Team Lead → Team Member. Employee.designation stays a
+/// plain string (payroll rules and payslips match on it); this table says which
+/// titles exist in the org and how senior each one is. level 1 = most senior;
+/// several titles may share a level (CTO and CFO, say).
+model Designation {
+  id          String   @id @default(cuid())
+  orgId       String   @map("org_id")
+  name        String
+  level       Int
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, name])
+  @@index([orgId, level])
+  @@map("designations")
+}
+
 model Location {
   id           String       @id @default(cuid())
   orgId        String       @map("org_id")
@@ -2817,12 +3009,12 @@ model Location {
 /// read an employee record does not thereby read their salary account number
 /// — including through search, exports, and AI.
 model Employee {
-  id             String  @id @default(cuid())
-  orgId          String  @map("org_id")
+  id           String  @id @default(cuid())
+  orgId        String  @map("org_id")
   /// Optional link to a login. Null = works here, cannot sign in.
-  userId         String? @unique @map("user_id")
+  userId       String? @unique @map("user_id")
   /// Human-facing identifier (EMP-0001). Unique per org, not globally.
-  employeeCode   String  @map("employee_code")
+  employeeCode String  @map("employee_code")
 
   firstName      String    @map("first_name")
   lastName       String?   @map("last_name")
@@ -2831,7 +3023,7 @@ model Employee {
   personalEmail  String?   @map("personal_email")
   phone          String?
   alternatePhone String?   @map("alternate_phone")
-  dateOfBirth    DateTime? @db.Date @map("date_of_birth")
+  dateOfBirth    DateTime? @map("date_of_birth") @db.Date
   gender         String?
   maritalStatus  String?   @map("marital_status")
   bloodGroup     String?   @map("blood_group")
@@ -2853,11 +3045,11 @@ model Employee {
 
   employmentType   EmploymentType   @default(FULL_TIME) @map("employment_type")
   employmentStatus EmploymentStatus @default(ACTIVE) @map("employment_status")
-  joiningDate      DateTime         @db.Date @map("joining_date")
-  probationEndDate DateTime?        @db.Date @map("probation_end_date")
-  confirmationDate DateTime?        @db.Date @map("confirmation_date")
-  resignationDate  DateTime?        @db.Date @map("resignation_date")
-  lastWorkingDate  DateTime?        @db.Date @map("last_working_date")
+  joiningDate      DateTime         @map("joining_date") @db.Date
+  probationEndDate DateTime?        @map("probation_end_date") @db.Date
+  confirmationDate DateTime?        @map("confirmation_date") @db.Date
+  resignationDate  DateTime?        @map("resignation_date") @db.Date
+  lastWorkingDate  DateTime?        @map("last_working_date") @db.Date
   exitType         String?          @map("exit_type")
   exitReason       String?          @map("exit_reason")
   isRehireEligible Boolean?         @map("is_rehire_eligible")
@@ -2874,25 +3066,27 @@ model Employee {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  org              Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  user             User?        @relation("EmployeeUser", fields: [userId], references: [id], onDelete: SetNull)
-  department       Department?  @relation("EmployeeDepartment", fields: [departmentId], references: [id], onDelete: SetNull)
-  location         Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
-  manager          Employee?    @relation("EmployeeManager", fields: [managerId], references: [id], onDelete: SetNull)
-  reports          Employee[]   @relation("EmployeeManager")
-  dottedLineManager Employee?   @relation("EmployeeDottedLine", fields: [dottedLineManagerId], references: [id], onDelete: SetNull)
-  dottedLineReports Employee[]  @relation("EmployeeDottedLine")
+  org               Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user              User?        @relation("EmployeeUser", fields: [userId], references: [id], onDelete: SetNull)
+  department        Department?  @relation("EmployeeDepartment", fields: [departmentId], references: [id], onDelete: SetNull)
+  location          Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  manager           Employee?    @relation("EmployeeManager", fields: [managerId], references: [id], onDelete: SetNull)
+  reports           Employee[]   @relation("EmployeeManager")
+  dottedLineManager Employee?    @relation("EmployeeDottedLine", fields: [dottedLineManagerId], references: [id], onDelete: SetNull)
+  dottedLineReports Employee[]   @relation("EmployeeDottedLine")
 
-  headedDepartments Department[]            @relation("DepartmentHead")
-  ledTeams          Team[]                  @relation("TeamLead")
-  teamMemberships   TeamMember[]
-  contacts          EmployeeContact[]
-  education         EmployeeEducation[]
-  experience        EmployeeExperience[]
-  skills            EmployeeSkill[]
-  certifications    EmployeeCertification[]
-  documents         EmployeeDocument[]
-  assignedTasks     Task[]                  @relation("TaskEmployeeAssignee")
+  headedDepartments   Department[]            @relation("DepartmentHead")
+  ledTeams            Team[]                  @relation("TeamLead")
+  teamMemberships     TeamMember[]
+  contacts            EmployeeContact[]
+  education           EmployeeEducation[]
+  experience          EmployeeExperience[]
+  skills              EmployeeSkill[]
+  certifications      EmployeeCertification[]
+  documents           EmployeeDocument[]
+  assignedTasks       Task[]                  @relation("TaskEmployeeAssignee")
+  workReports         WorkReport[]            @relation("WorkReportAuthor")
+  reviewedWorkReports WorkReport[]            @relation("WorkReportReviewer")
 
   @@unique([orgId, employeeCode])
   @@index([orgId])
@@ -2926,8 +3120,8 @@ model EmployeeEducation {
   institution  String
   degree       String
   fieldOfStudy String?   @map("field_of_study")
-  startDate    DateTime? @db.Date @map("start_date")
-  endDate      DateTime? @db.Date @map("end_date")
+  startDate    DateTime? @map("start_date") @db.Date
+  endDate      DateTime? @map("end_date") @db.Date
   grade        String?
   createdAt    DateTime  @default(now()) @map("created_at")
 
@@ -2942,8 +3136,8 @@ model EmployeeExperience {
   employeeId  String    @map("employee_id")
   company     String
   designation String
-  startDate   DateTime  @db.Date @map("start_date")
-  endDate     DateTime? @db.Date @map("end_date")
+  startDate   DateTime  @map("start_date") @db.Date
+  endDate     DateTime? @map("end_date") @db.Date
   description String?
   createdAt   DateTime  @default(now()) @map("created_at")
 
@@ -2977,7 +3171,7 @@ model EmployeeSkill {
   skillId         String   @map("skill_id")
   /// 1 = beginner … 5 = expert
   level           Int      @default(3)
-  yearsExperience Decimal? @db.Decimal(4, 1) @map("years_experience")
+  yearsExperience Decimal? @map("years_experience") @db.Decimal(4, 1)
   createdAt       DateTime @default(now()) @map("created_at")
 
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
@@ -2994,8 +3188,8 @@ model EmployeeCertification {
   name         String
   issuer       String?
   credentialId String?   @map("credential_id")
-  issuedOn     DateTime? @db.Date @map("issued_on")
-  expiresOn    DateTime? @db.Date @map("expires_on")
+  issuedOn     DateTime? @map("issued_on") @db.Date
+  expiresOn    DateTime? @map("expires_on") @db.Date
   documentId   String?   @map("document_id")
   createdAt    DateTime  @default(now()) @map("created_at")
 
@@ -3021,8 +3215,8 @@ model EmployeeDocument {
   mimeType   String?   @map("mime_type")
   sizeBytes  Int?      @map("size_bytes")
   storageKey String    @map("storage_key")
-  issuedOn   DateTime? @db.Date @map("issued_on")
-  expiresOn  DateTime? @db.Date @map("expires_on")
+  issuedOn   DateTime? @map("issued_on") @db.Date
+  expiresOn  DateTime? @map("expires_on") @db.Date
   isVerified Boolean   @default(false) @map("is_verified")
   verifiedBy String?   @map("verified_by")
   verifiedAt DateTime? @map("verified_at")
@@ -3237,24 +3431,24 @@ enum ApprovalDecision {
 /// the caller, using the same operator vocabulary as workflow-engine.ts so
 /// admins only learn one condition language.
 model ApprovalPolicy {
-  id          String       @id @default(cuid())
-  orgId       String       @map("org_id")
-  name        String
-  description String?
+  id                 String       @id @default(cuid())
+  orgId              String       @map("org_id")
+  name               String
+  description        String?
   /// Which kind of record this policy governs, e.g. LEAVE_REQUEST, QUOTE.
-  entityType  String       @map("entity_type")
-  mode        ApprovalMode @default(SEQUENTIAL)
+  entityType         String       @map("entity_type")
+  mode               ApprovalMode @default(SEQUENTIAL)
   /// [{ field, op, value }] — ALL must match for this policy to apply.
-  conditions  Json?
+  conditions         Json?
   /// Higher wins when several policies match the same record.
-  priority    Int          @default(0)
+  priority           Int          @default(0)
   /// Auto-expire a pending request after this many hours. Null = never.
-  expiryHours Int?         @map("expiry_hours")
+  expiryHours        Int?         @map("expiry_hours")
   /// Nudge/escalate to the approver's manager after this many hours.
-  escalateAfterHours Int?  @map("escalate_after_hours")
-  isActive    Boolean      @default(true) @map("is_active")
-  createdAt   DateTime     @default(now()) @map("created_at")
-  updatedAt   DateTime     @updatedAt @map("updated_at")
+  escalateAfterHours Int?         @map("escalate_after_hours")
+  isActive           Boolean      @default(true) @map("is_active")
+  createdAt          DateTime     @default(now()) @map("created_at")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
 
   org      Organization         @relation(fields: [orgId], references: [id], onDelete: Cascade)
   steps    ApprovalPolicyStep[]
@@ -3270,16 +3464,16 @@ model ApprovalPolicyStep {
   order    Int
   name     String
 
-  approverType     ApproverType @map("approver_type")
-  approverUserId   String?      @map("approver_user_id")
-  approverRoleKey  String?      @map("approver_role_key")
+  approverType    ApproverType @map("approver_type")
+  approverUserId  String?      @map("approver_user_id")
+  approverRoleKey String?      @map("approver_role_key")
   /// For DYNAMIC_FIELD: the fact key holding the approver's user id.
-  approverField    String?      @map("approver_field")
+  approverField   String?      @map("approver_field")
   /// How many of the resolved approvers must approve for the step to pass.
-  minApprovals     Int          @default(1) @map("min_approvals")
-  isOptional       Boolean      @default(false) @map("is_optional")
+  minApprovals    Int          @default(1) @map("min_approvals")
+  isOptional      Boolean      @default(false) @map("is_optional")
   /// Step-level conditions — lets one policy skip a step for small amounts.
-  conditions       Json?
+  conditions      Json?
 
   policy ApprovalPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
 
@@ -3450,9 +3644,9 @@ model Role {
 /// The catalog of what can be permitted. Global (no orgId) and seeded from
 /// utils/permissions.ts PERMISSION_CATALOG so code and data can't drift.
 model Permission {
-  id          String @id @default(cuid())
+  id          String  @id @default(cuid())
   /// "crm.deal.read", "hr.employee.update", "hr.payslip.read"
-  key         String @unique
+  key         String  @unique
   module      String
   resource    String
   action      String
@@ -3583,8 +3777,8 @@ model KnowledgeDocument {
   createdAt  DateTime  @default(now()) @map("created_at")
   updatedAt  DateTime  @updatedAt @map("updated_at")
 
-  org    Organization      @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  source KnowledgeSource?  @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  org    Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  source KnowledgeSource? @relation(fields: [sourceId], references: [id], onDelete: SetNull)
   chunks KnowledgeChunk[]
 
   @@unique([orgId, entityType, entityId])
@@ -3602,15 +3796,15 @@ model KnowledgeChunk {
   tokenCount Int?   @map("token_count")
 
   /// Source of truth for the vector. See the section note on pgvector.
-  embedding      Float[]  @default([])
-  embeddingModel String?  @map("embedding_model")
-  embeddingDim   Int?     @map("embedding_dim")
+  embedding      Float[]             @default([])
+  embeddingModel String?             @map("embedding_model")
+  embeddingDim   Int?                @map("embedding_dim")
   /// Denormalised from the parent document so retrieval can filter without
   /// a join on the hot path.
   visibility     KnowledgeVisibility @default(INTERNAL)
   heading        String?
   metadata       Json?
-  createdAt      DateTime @default(now()) @map("created_at")
+  createdAt      DateTime            @default(now()) @map("created_at")
 
   org      Organization      @relation(fields: [orgId], references: [id], onDelete: Cascade)
   document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
@@ -3654,22 +3848,22 @@ model AiProvider {
 }
 
 model AiModelConfig {
-  id         String @id @default(cuid())
-  providerId String @map("provider_id")
-  modelName  String @map("model_name")
+  id         String   @id @default(cuid())
+  providerId String   @map("provider_id")
+  modelName  String   @map("model_name")
   /// Which logical jobs this model may serve: FAST, SMART, EMBEDDING, VISION.
   taskTypes  String[] @default([]) @map("task_types")
 
-  contextWindow    Int?     @map("context_window")
-  maxOutputTokens  Int?     @map("max_output_tokens")
-  inputCostPer1k   Decimal? @db.Decimal(10, 6) @map("input_cost_per_1k")
-  outputCostPer1k  Decimal? @db.Decimal(10, 6) @map("output_cost_per_1k")
-  supportsJson     Boolean  @default(true) @map("supports_json")
-  supportsTools    Boolean  @default(false) @map("supports_tools")
-  embeddingDim     Int?     @map("embedding_dim")
-  priority         Int      @default(100)
-  isActive         Boolean  @default(true) @map("is_active")
-  createdAt        DateTime @default(now()) @map("created_at")
+  contextWindow   Int?     @map("context_window")
+  maxOutputTokens Int?     @map("max_output_tokens")
+  inputCostPer1k  Decimal? @map("input_cost_per_1k") @db.Decimal(10, 6)
+  outputCostPer1k Decimal? @map("output_cost_per_1k") @db.Decimal(10, 6)
+  supportsJson    Boolean  @default(true) @map("supports_json")
+  supportsTools   Boolean  @default(false) @map("supports_tools")
+  embeddingDim    Int?     @map("embedding_dim")
+  priority        Int      @default(100)
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
 
   provider AiProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
 
@@ -3682,12 +3876,12 @@ model AiModelConfig {
 /// an AI-performed action stops being indistinguishable from a human one in
 /// the audit log.
 model AiInteractionLog {
-  id       String @id @default(cuid())
-  orgId    String @map("org_id")
+  id       String  @id @default(cuid())
+  orgId    String  @map("org_id")
   userId   String? @map("user_id")
   /// Product surface that made the call, e.g. "lead.score", "ai.command".
   feature  String
-  taskType String @map("task_type")
+  taskType String  @map("task_type")
 
   providerKey String @map("provider_key")
   model       String
@@ -3695,26 +3889,26 @@ model AiInteractionLog {
   promptTokens     Int     @default(0) @map("prompt_tokens")
   completionTokens Int     @default(0) @map("completion_tokens")
   totalTokens      Int     @default(0) @map("total_tokens")
-  costUsd          Decimal @default(0) @db.Decimal(12, 6) @map("cost_usd")
+  costUsd          Decimal @default(0) @map("cost_usd") @db.Decimal(12, 6)
   latencyMs        Int     @default(0) @map("latency_ms")
 
   status       AiCallStatus @default(SUCCESS)
   errorMessage String?      @map("error_message")
 
-  entityType String? @map("entity_type")
-  entityId   String? @map("entity_id")
+  entityType     String? @map("entity_type")
+  entityId       String? @map("entity_id")
   /// Set when this call resulted in an AI_ACTIONS registry execution.
-  actionName String? @map("action_name")
+  actionName     String? @map("action_name")
   actionExecuted Boolean @default(false) @map("action_executed")
-  approvedBy String? @map("approved_by")
+  approvedBy     String? @map("approved_by")
 
   confidence Decimal? @db.Decimal(5, 4)
   /// [{ documentId, chunkId, title, url }] backing the answer.
   citations  Json?
 
   /// Truncated for debugging; full prompts are deliberately not retained.
-  promptPreview   String? @map("prompt_preview")
-  responsePreview String? @map("response_preview")
+  promptPreview   String?  @map("prompt_preview")
+  responsePreview String?  @map("response_preview")
   /// Fields the permission layer stripped before the model saw the data.
   redactedFields  String[] @default([]) @map("redacted_fields")
 
@@ -3738,18 +3932,18 @@ model AiInteractionLog {
 /// Spend ceiling per org per period. `hardStop` decides whether hitting the
 /// limit degrades gracefully (skip AI, return the non-AI fallback) or errors.
 model AiBudget {
-  id                    String   @id @default(cuid())
-  orgId                 String   @map("org_id")
-  period                String   @default("MONTHLY")
-  limitUsd              Decimal  @db.Decimal(12, 2) @map("limit_usd")
-  alertThresholdPercent Int      @default(80) @map("alert_threshold_percent")
-  hardStop              Boolean  @default(false) @map("hard_stop")
-  currentSpendUsd       Decimal  @default(0) @db.Decimal(12, 6) @map("current_spend_usd")
-  periodStart           DateTime @map("period_start")
-  periodEnd             DateTime @map("period_end")
+  id                    String    @id @default(cuid())
+  orgId                 String    @map("org_id")
+  period                String    @default("MONTHLY")
+  limitUsd              Decimal   @map("limit_usd") @db.Decimal(12, 2)
+  alertThresholdPercent Int       @default(80) @map("alert_threshold_percent")
+  hardStop              Boolean   @default(false) @map("hard_stop")
+  currentSpendUsd       Decimal   @default(0) @map("current_spend_usd") @db.Decimal(12, 6)
+  periodStart           DateTime  @map("period_start")
+  periodEnd             DateTime  @map("period_end")
   alertSentAt           DateTime? @map("alert_sent_at")
-  createdAt             DateTime @default(now()) @map("created_at")
-  updatedAt             DateTime @updatedAt @map("updated_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
 
   org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
@@ -3768,7 +3962,7 @@ model AiBudget {
 model ChatThread {
   id            String            @id @default(cuid())
   orgId         String            @map("org_id")
-  kind          String            // 'DM' | 'RECORD'
+  kind          String // 'DM' | 'RECORD'
   dmKey         String?           @map("dm_key")
   entityType    String?           @map("entity_type")
   entityId      String?           @map("entity_id")
@@ -3862,7 +4056,6 @@ model SolutionTemplate {
   @@map("solution_templates")
 }
 
-
 model WebForm {
   id               String    @id @default(cuid())
   orgId            String    @map("org_id")
@@ -3887,4 +4080,139 @@ model WebForm {
 
   @@index([orgId])
   @@map("web_forms")
+}
+
+// ─── Attendance requests (missed punch / WFH / on duty) ─────────────────────
+// Raised by the employee, decided by anyone above them in the reporting line
+// (Employee.managerId chain) or an org-wide approver. Never self-approved.
+
+enum AttendanceRequestType {
+  MISSED_PUNCH
+  WFH
+  ON_DUTY
+  /// Worked on a holiday / weekly off; approval credits comp-off leave
+  COMP_OFF
+}
+
+enum AttendanceRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model AttendanceRequest {
+  id           String                  @id @default(cuid())
+  orgId        String                  @map("org_id")
+  userId       String                  @map("user_id")
+  type         AttendanceRequestType
+  date         DateTime                @db.Date
+  /// MISSED_PUNCH only: the times the person says they came and left
+  checkInAt    DateTime?               @map("check_in_at")
+  checkOutAt   DateTime?               @map("check_out_at")
+  reason       String
+  status       AttendanceRequestStatus @default(PENDING)
+  decidedById  String?                 @map("decided_by_id")
+  decidedAt    DateTime?               @map("decided_at")
+  decisionNote String?                 @map("decision_note")
+  /// The attendance session created or corrected when a missed punch is approved
+  recordId     String?                 @map("record_id")
+  createdAt    DateTime                @default(now()) @map("created_at")
+  updatedAt    DateTime                @updatedAt @map("updated_at")
+  org          Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user         User                    @relation("AttendanceRequester", fields: [userId], references: [id], onDelete: Cascade)
+  decider      User?                   @relation("AttendanceDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([orgId, status])
+  @@index([userId, date])
+  @@map("attendance_requests")
+}
+
+/// One step of a leave approval (multi-level flows keep every step here).
+model LeaveApproval {
+  id             String       @id @default(cuid())
+  orgId          String       @map("org_id")
+  leaveRequestId String       @map("leave_request_id")
+  level          Int
+  approverId     String       @map("approver_id")
+  /// APPROVED | REJECTED
+  decision       String
+  note           String?
+  createdAt      DateTime     @default(now()) @map("created_at")
+  leaveRequest   LeaveRequest @relation(fields: [leaveRequestId], references: [id], onDelete: Cascade)
+
+  @@index([leaveRequestId])
+  @@map("leave_approvals")
+}
+
+/// Quota from a given year on, so changing a leave type's quota doesn't rewrite past years.
+model LeaveQuotaHistory {
+  id          String    @id @default(cuid())
+  orgId       String    @map("org_id")
+  leaveTypeId String    @map("leave_type_id")
+  fromYear    Int       @map("from_year")
+  annualQuota Int       @map("annual_quota")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  leaveType   LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: Cascade)
+
+  @@unique([leaveTypeId, fromYear])
+  @@map("leave_quota_history")
+}
+
+// ─── Attendance terminals (Raspberry Pi face kiosks) ─────────────────────────
+// A physical terminal bolted to one office. It has no user login: it proves
+// itself with a per-device secret (only the SHA-256 hash is stored), obtained
+// once by exchanging a one-time activation code. Org and office come ONLY
+// from this row, never from the request. See modules/devices/.
+model AttendanceDevice {
+  id                  String                  @id @default(cuid())
+  orgId               String                  @map("org_id")
+  officeLocationId    String                  @map("office_location_id")
+  name                String
+  /// PENDING (waiting for activation) | ACTIVE | DISABLED | REVOKED
+  status              String                  @default("PENDING")
+  secretHash          String?                 @unique @map("secret_hash")
+  activationCodeHash  String?                 @unique @map("activation_code_hash")
+  activationExpiresAt DateTime?               @map("activation_expires_at")
+  hardwareId          String?                 @map("hardware_id")
+  appVersion          String?                 @map("app_version")
+  lastSeenAt          DateTime?               @map("last_seen_at")
+  lastIp              String?                 @map("last_ip")
+  /// Last heartbeat payload (camera ok, uptime, …) — no biometric data.
+  lastHealth          Json?                   @map("last_health")
+  createdBy           String                  @map("created_by")
+  createdAt           DateTime                @default(now()) @map("created_at")
+  updatedAt           DateTime                @updatedAt @map("updated_at")
+  org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  officeLocation      OfficeLocation          @relation(fields: [officeLocationId], references: [id], onDelete: Restrict)
+  events              AttendanceDeviceEvent[]
+
+  @@index([orgId])
+  @@map("attendance_devices")
+}
+
+/// One attendance attempt from a terminal. (deviceId, idempotencyKey) is
+/// unique, so a retried upload returns the stored reply instead of marking
+/// attendance twice. Never holds images or descriptors — only the outcome and
+/// rounded match distances (kept server-side for threshold tuning).
+model AttendanceDeviceEvent {
+  id             String           @id @default(cuid())
+  orgId          String           @map("org_id")
+  deviceId       String           @map("device_id")
+  idempotencyKey String           @map("idempotency_key")
+  /// PROCESSING while running, then the result code returned to the device
+  result         String
+  userId         String?          @map("user_id")
+  recordId       String?          @map("record_id")
+  matchDistance  Float?           @map("match_distance")
+  secondDistance Float?           @map("second_distance")
+  responseBody   Json?            @map("response_body")
+  durationMs     Int?             @map("duration_ms")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  device         AttendanceDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, idempotencyKey])
+  @@index([orgId, createdAt])
+  @@index([userId, createdAt])
+  @@map("attendance_device_events")
 }

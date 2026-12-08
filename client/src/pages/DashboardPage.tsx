@@ -11,6 +11,7 @@ import { useDealReports } from '../api/crm';
 import { useContacts, useLeads } from '../api/crm';
 import { useTicketReports } from '../api/itdesk';
 import { useEmployeeStats } from '../api/people';
+import { useOrgProducts } from '../shared/products';
 import { useNLQuery } from '../api/ai';
 import {
   AiGeneratedTag, AiInfo, AiNote,
@@ -189,9 +190,15 @@ export function DashboardPage() {
      means each person's dashboard is simply the part of it that applies to
      them. */
   const role = user?.role;
-  const showCrm    = can.readCrm(role);
-  const showCrmKpis = can.readCrmReports(role);
-  const showItDesk = can.readTicketReports(role);
+  // …and only for products the platform admin has switched on for this org.
+  const orgProducts = useOrgProducts();
+  const crmOn = !orgProducts.isLoading && orgProducts.has('CRM');
+  const itOn = !orgProducts.isLoading && orgProducts.has('IT_DESK');
+  const hrOn = !orgProducts.isLoading && orgProducts.has('HR');
+  const payrollOn = !orgProducts.isLoading && orgProducts.has('PAYROLL');
+  const showCrm    = crmOn && orgProducts.featureOn('CRM_CONTACTS') && orgProducts.featureOn('CRM_LEADS') && can.readCrm(role);
+  const showCrmKpis = crmOn && can.readDealSummary(role);
+  const showItDesk = itOn && can.readTicketReports(role);
 
   const { data: dealReports, isLoading: dealsLoading } = useDealReports(showCrmKpis);
   const { data: contacts } = useContacts(undefined, showCrm);
@@ -205,16 +212,16 @@ export function DashboardPage() {
 
   /* Only offer shortcuts the user can actually follow. */
   const quickActions = [
-    { label: 'Attendance',    icon: Clock,        tone: 'blue'   as Tone, to: '/hr/attendance',  show: true },
-    { label: 'HR Management', icon: UserSquare2,  tone: 'purple' as Tone, to: '/people',         show: true },
-    { label: 'Tickets',       icon: Ticket,       tone: 'orange' as Tone, to: '/itdesk/tickets', show: true },
+    { label: 'Attendance',    icon: Clock,        tone: 'blue'   as Tone, to: '/hr/attendance',  show: hrOn && orgProducts.featureOn('HR_ATTENDANCE') },
+    { label: 'HR Management', icon: UserSquare2,  tone: 'purple' as Tone, to: '/people',         show: hrOn },
+    { label: 'Tickets',       icon: Ticket,       tone: 'orange' as Tone, to: '/itdesk/tickets', show: itOn && orgProducts.featureOn('IT_TICKETS') },
     { label: 'My Work',       icon: CheckCircle,  tone: 'green'  as Tone, to: '/my-work',        show: true },
-    { label: 'Payslips',      icon: Wallet,       tone: 'pink'   as Tone, to: '/hr/payroll',     show: true },
+    { label: 'Payslips',      icon: Wallet,       tone: 'pink'   as Tone, to: '/hr/payroll',     show: payrollOn },
     { label: 'New Contact',   icon: Users,        tone: 'teal'   as Tone, to: '/crm/contacts',   show: showCrm },
     { label: 'New Lead',      icon: Target,       tone: 'orange' as Tone, to: '/crm/leads',      show: showCrm },
     { label: 'New Deal',      icon: TrendingUp,   tone: 'green'  as Tone, to: '/crm/deals',      show: showCrm },
-    { label: 'Reports',       icon: BarChart2,    tone: 'blue'   as Tone, to: '/reports',        show: can.readAdmin(role) },
-    { label: 'Import CSV',    icon: ArrowUpRight, tone: 'slate'  as Tone, to: '/import',         show: can.readCrmReports(role) },
+    { label: 'Reports',       icon: BarChart2,    tone: 'blue'   as Tone, to: '/reports',        show: orgProducts.featureOn('ANALYTICS') && can.readAdmin(role) },
+    { label: 'Import CSV',    icon: ArrowUpRight, tone: 'slate'  as Tone, to: '/import',         show: crmOn && orgProducts.featureOn('IMPORT') && can.readCrmReports(role) },
   ].filter(a => a.show);
 
   const hour = new Date().getHours();
@@ -226,7 +233,7 @@ export function DashboardPage() {
   const totalPriority = ticketReports?.byPriority?.reduce((s: number, b: any) => s + (b._count || 0), 0) || 1;
 
   const overview = [
-    { key: 'emp',   label: 'Employees',    value: employeeStats?.total ?? '--', icon: Users, tone: 'blue' as Tone, to: '/people', show: true },
+    { key: 'emp',   label: 'Employees',    value: employeeStats?.total ?? '--', icon: Users, tone: 'blue' as Tone, to: '/people', show: hrOn },
     { key: 'deals', label: 'Open Deals',   value: dealsLoading ? '…' : (totalOpenDeals ?? '--'), icon: TrendingUp, tone: 'green' as Tone, to: '/crm/deals', show: showCrmKpis },
     { key: 'tix',   label: 'Tickets',      value: ticketsLoading ? '…' : (ticketReports?.open ?? '--'), icon: Ticket, tone: 'orange' as Tone, to: '/itdesk/tickets', show: showItDesk },
     { key: 'leads', label: 'Active Leads', value: activeLeads ?? '--', icon: Target, tone: 'purple' as Tone, to: '/crm/leads', show: showCrm },

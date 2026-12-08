@@ -5,7 +5,7 @@
   login by calling POST /api/platform/bootstrap.
 
   Requires PLATFORM_BOOTSTRAP_SECRET to be set as an env var on the live
-  server (the server's server/.env). The endpoint returns
+  server (Render -> crm-itdesk-server -> Environment). The endpoint returns
   404 if it is not set.
 
   SECURITY: never write the real secret or password into this file - it is
@@ -22,14 +22,14 @@
   endpoint.
 #>
 
-$ServerUrl = $env:PLATFORM_SERVER_URL   # e.g. https://crm.example.com - no default, so it can never hit someone else's server
+$ServerUrl = if ($env:PLATFORM_SERVER_URL) { $env:PLATFORM_SERVER_URL } else { "https://crm-itdesk-server.onrender.com" }
 $Secret    = $env:PLATFORM_BOOTSTRAP_SECRET
 $Email     = $env:PLATFORM_ADMIN_EMAIL
 $Password  = $env:PLATFORM_ADMIN_PASSWORD
 $Name      = if ($env:PLATFORM_ADMIN_NAME) { $env:PLATFORM_ADMIN_NAME } else { "Platform Admin" }
 
-if (-not $ServerUrl -or -not $Secret -or -not $Email -or -not $Password) {
-    Write-Host "Set PLATFORM_SERVER_URL, PLATFORM_BOOTSTRAP_SECRET, PLATFORM_ADMIN_EMAIL and PLATFORM_ADMIN_PASSWORD as env vars first - see the comment at the top of this script." -ForegroundColor Yellow
+if (-not $Secret -or -not $Email -or -not $Password) {
+    Write-Host "Set PLATFORM_BOOTSTRAP_SECRET, PLATFORM_ADMIN_EMAIL and PLATFORM_ADMIN_PASSWORD as env vars first - see the comment at the top of this script." -ForegroundColor Yellow
     exit 1
 }
 

@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { EmployeeDetail } from '../hr/EmployeesPage';
+import { DesignationSelect } from '../hr/DesignationSelect';
+import { useOrgWide } from '../../api/work';
 import {
   usePeople,
   usePeopleStats,
@@ -18,11 +21,10 @@ import {
   Field, Input, Select, Alert, FormError, EmptyState, SearchInput, RowActions,
   SkeletonTable, type BadgeProps,
 } from '../../shared/components';
-import { UserSquare2, Plus, KeyRound, ShieldOff, Copy, Check, Link2, Building2, Mail, Users, LogIn, UserX, BellRing } from 'lucide-react';
+import { UserSquare2, Plus, KeyRound, ShieldOff, Copy, Check, Link2, Building2, Mail, Users, LogIn, UserX, BellRing, MapPin } from 'lucide-react';
 import { useFormat } from '../../hooks/useFormat';
 import { useAuth } from '../../contexts/AuthContext';
-import { can } from '../../shared/permissions';
-import { useFaceReenrollmentRequests } from '../../api/faceReenrollment';
+import { useFaceReenrollmentRequests, useCanReviewFaces } from '../../api/faceReenrollment';
 import { FaceApprovalsTable, FaceReenrollmentReviewModal } from './FaceApprovals';
 
 /**
@@ -85,13 +87,15 @@ const LOGIN_MODES = [
 function AddPersonModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const create = useCreatePerson();
   const { data: departments } = useDepartments();
-  const { data: locations } = useLocations();
+  const { data: locations, isLoading: locationsLoading, isError: locationsError } = useLocations();
+  // Only active locations can be assigned (office locations from HR Settings are included).
+  const activeLocations = (locations?.data ?? []).filter(l => l.isActive !== false);
   const { data: managers } = useEmployees({ limit: '200' });
   // GET /permissions/roles is MANAGERS-only, and this modal stays mounted
   // (closed) for the life of the page — so the lookup used to go out for every
   // role that can open People, including reps and employees.
   const { user } = useAuth();
-  const { data: roles } = useRoles(can.readRoles(user?.role));
+  const { data: roles } = useRoles(useOrgWide(user?.role, 'core.role.read'));
 
   const [error, setError] = useState('');
   const [inviteLink, setInviteLink] = useState<string | null>(null);
@@ -104,6 +108,7 @@ function AddPersonModal({ open, onClose }: { open: boolean; onClose: () => void 
     managerId: '',
     phone: '',
     joiningDate: new Date().toISOString().slice(0, 10),
+    probationEndDate: '',
     employmentType: 'FULL_TIME',
     loginMode: 'invite' as 'none' | 'password' | 'invite',
     email: '',
@@ -116,7 +121,7 @@ function AddPersonModal({ open, onClose }: { open: boolean; onClose: () => void 
   const reset = () => {
     setForm({
       firstName: '', lastName: '', designation: '', departmentId: '', locationId: '', managerId: '',
-      phone: '', joiningDate: new Date().toISOString().slice(0, 10), employmentType: 'FULL_TIME',
+      phone: '', joiningDate: new Date().toISOString().slice(0, 10), probationEndDate: '', employmentType: 'FULL_TIME',
       loginMode: 'invite', email: '', password: '', roleId: '',
     });
     setInviteLink(null);
@@ -131,6 +136,7 @@ function AddPersonModal({ open, onClose }: { open: boolean; onClose: () => void 
         departmentId: form.departmentId || null,
         locationId: form.locationId || null,
         managerId: form.managerId || null,
+        probationEndDate: form.probationEndDate || null,
         email: needsEmail ? form.email : undefined,
         password: form.loginMode === 'password' ? form.password : undefined,
         roleId: needsEmail ? form.roleId || undefined : undefined,
@@ -183,10 +189,13 @@ function AddPersonModal({ open, onClose }: { open: boolean; onClose: () => void 
               <Input value={form.lastName} onChange={e => setForm({ ...form, lastName: e.target.value })} />
             </Field>
             <Field label="Designation">
-              <Input value={form.designation} onChange={e => setForm({ ...form, designation: e.target.value })} placeholder="e.g. Account Executive" />
+              <DesignationSelect value={form.designation} onChange={v => setForm({ ...form, designation: v })} placeholder="e.g. Account Executive" />
             </Field>
             <Field label="Joining date" required>
               <Input type="date" value={form.joiningDate} onChange={e => setForm({ ...form, joiningDate: e.target.value })} />
+            </Field>
+            <Field label="Probation ends" hint="Leave empty if they start confirmed">
+              <Input type="date" value={form.probationEndDate} min={form.joiningDate} onChange={e => setForm({ ...form, probationEndDate: e.target.value })} />
             </Field>
             <Field label="Department">
               <Select value={form.departmentId} onChange={e => setForm({ ...form, departmentId: e.target.value })}>
@@ -194,10 +203,22 @@ function AddPersonModal({ open, onClose }: { open: boolean; onClose: () => void 
                 {(departments?.data ?? []).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
               </Select>
             </Field>
-            <Field label="Location">
-              <Select value={form.locationId} onChange={e => setForm({ ...form, locationId: e.target.value })}>
-                <option value="">—</option>
-                {(locations?.data ?? []).map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+            <Field
+              label="Location"
+              error={locationsError ? 'Could not load locations. Close and reopen this form to try again.' : undefined}
+              hint={
+                locationsLoading ? 'Loading locations…'
+                  : !locationsError && activeLocations.length === 0 ? 'No locations yet — add one in HR Settings → Office Locations.'
+                  : undefined
+              }
+            >
+              <Select
+                value={form.locationId}
+                onChange={e => setForm({ ...form, locationId: e.target.value })}
+                disabled={locationsLoading}
+              >
+                <option value="">{locationsLoading ? 'Loading…' : '—'}</option>
+                {activeLocations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
               </Select>
             </Field>
             <Field label="Reports to">
@@ -269,7 +290,7 @@ function GrantLoginModal({ person, onClose }: { person: Person | null; onClose: 
   // Mounted with `person === null` until someone picks a row, so gate the
   // MANAGERS-only role lookup rather than firing it on every page load.
   const { user } = useAuth();
-  const { data: roles } = useRoles(can.readRoles(user?.role));
+  const { data: roles } = useRoles(useOrgWide(user?.role, 'core.role.read'));
   const [error, setError] = useState('');
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [form, setForm] = useState({ email: '', roleId: '', mode: 'invite' as 'password' | 'invite', password: '' });
@@ -363,14 +384,16 @@ export default function PeoplePage() {
   const [login, setLogin] = useState<'' | 'yes' | 'no' | 'face'>('');
   const [search, setSearch] = useState('');
   const [departmentId, setDepartmentId] = useState('');
+  const [locationId, setLocationId] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [granting, setGranting] = useState<Person | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [reviewing, setReviewing] = useState<string | null>(null);
 
-  /* Face ID re-enrolment is decided by a Super Admin only — the tab is not
+  /* Face ID re-enrolment is decided by the Super Admin or HR — the tab is not
      shown to anyone else, and the server refuses the requests regardless. */
-  const canReviewFaces = can.reviewFaceEnrollments(currentUser?.role);
+  const canReviewFaces = useCanReviewFaces(currentUser?.role);
   const { data: faceRequests } = useFaceReenrollmentRequests(canReviewFaces);
   const pendingFaceRequests = faceRequests?.total ?? 0;
 
@@ -378,14 +401,16 @@ export default function PeoplePage() {
     login: login === 'face' ? undefined : login || undefined,
     search: login === 'face' ? undefined : search || undefined,
     departmentId: login === 'face' ? undefined : departmentId || undefined,
+    locationId: login === 'face' ? undefined : locationId || undefined,
   });
   const { data: stats } = usePeopleStats();
   const { data: departments } = useDepartments();
+  const { data: locations } = useLocations();
   /* The role list drives the per-row role selector, and both it and the
      assignment endpoint behind that selector are MANAGERS-only. For everyone
      else the row shows the person's role as plain text instead. */
-  const canReadRoles = can.readRoles(currentUser?.role);
-  const canManagePeople = can.managePeople(currentUser?.role);
+  const canReadRoles = useOrgWide(currentUser?.role, 'core.role.read');
+  const canManagePeople = useOrgWide(currentUser?.role, 'hr.employee.create');
   const { data: roles } = useRoles(canReadRoles);
 
   const revoke = useRevokeLogin();
@@ -399,19 +424,19 @@ export default function PeoplePage() {
   return (
     <div className="flex flex-col h-full">
       <PageHeader
-        title="People"
         icon={Users}
+        title="People"
         subtitle="Everyone in the organization — staff who sign in, and staff who don't."
-        actions={
-          <Button icon={<Plus size={15} />} onClick={() => setAddOpen(true)}>
+        actions={canManagePeople ? (
+          <Button size="sm" icon={<Plus size={14} />} onClick={() => setAddOpen(true)}>
             Add person
           </Button>
-        }
+        ) : undefined}
       />
 
       <div className="flex-1 overflow-auto">
         <PageBody>
-          {stats && (
+          {stats && canManagePeople && (
             <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-4 gap-4">
               {([
                 { label: 'Total people', value: stats.total,     icon: Users,    tone: 'blue' },
@@ -462,12 +487,22 @@ export default function PeoplePage() {
                   <option value="">All departments</option>
                   {(departments?.data ?? []).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </Select>
+                <Select
+                  className="w-auto"
+                  aria-label="Filter by location"
+                  value={locationId}
+                  onChange={e => setLocationId(e.target.value)}
+                >
+                  <option value="">All locations</option>
+                  {(locations?.data ?? []).map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                  <option value="none">No location set</option>
+                </Select>
               </>
             )}
           </Toolbar>
 
           {login === 'face' ? (
-            /* The Face Approvals tab shows the Super Admin's queue of Face ID
+            /* The Face Approvals tab shows the Super Admin's and HR's queue of Face ID
                re-enrolment requests — real records from the server, never
                sample data. */
             <FaceApprovalsTable onOpen={setReviewing} />
@@ -477,8 +512,8 @@ export default function PeoplePage() {
             <EmptyState
               icon={<UserSquare2 />}
               title="Nobody here yet"
-              description="Add your first person — you can decide whether they need a login."
-              action={{ label: 'Add person', onClick: () => setAddOpen(true) }}
+              description={canManagePeople ? 'Add your first person — you can decide whether they need a login.' : 'No one matches.'}
+              action={canManagePeople ? { label: 'Add person', onClick: () => setAddOpen(true) } : undefined}
             />
           ) : (
             <Card padding="none" className="overflow-hidden">
@@ -490,12 +525,21 @@ export default function PeoplePage() {
                   <Avatar name={p.displayName} size="lg" />
 
                   <div className="min-w-0 flex-1">
-                    <p className="text-[15px] font-bold text-fg truncate" title={p.displayName}>{p.displayName}</p>
+                    {p.employeeId ? (
+                      <button type="button" onClick={() => setDetailId(p.employeeId)} className="block max-w-full text-left text-[15px] font-bold text-fg truncate hover:underline" title={`Open ${p.displayName}'s profile and attendance`}>
+                        {p.displayName}
+                      </button>
+                    ) : (
+                      <p className="text-[15px] font-bold text-fg truncate" title={p.displayName}>{p.displayName}</p>
+                    )}
                     <div className="flex items-center gap-2 text-[12px] text-fg-muted flex-wrap mt-0.5">
                       {p.employeeCode && <span>{p.employeeCode}</span>}
                       {p.designation && <span>· {p.designation}</span>}
                       {p.department && (
                         <span className="inline-flex items-center gap-1">· <Building2 size={10} /> {p.department.name}</span>
+                      )}
+                      {p.location && (
+                        <span className="inline-flex items-center gap-1">· <MapPin size={10} /> {p.location.name}</span>
                       )}
                       {p.email && (
                         <span className="inline-flex items-center gap-1">· <Mail size={10} /> {p.email}</span>
@@ -580,6 +624,7 @@ export default function PeoplePage() {
 
       <AddPersonModal open={addOpen} onClose={() => setAddOpen(false)} />
       <GrantLoginModal person={granting} onClose={() => setGranting(null)} />
+      <EmployeeDetail id={detailId} onClose={() => setDetailId(null)} canManage={canManagePeople} />
       {reviewing && (
         <FaceReenrollmentReviewModal id={reviewing} onClose={() => setReviewing(null)} />
       )}

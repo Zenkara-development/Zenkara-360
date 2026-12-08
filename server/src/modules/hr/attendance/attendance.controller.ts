@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../../utils/prisma';
 import { AuthRequest } from '../../../middleware/authenticate';
+import { isOrgWide } from '../../../middleware/requireAccess';
+import { getPermCtx } from '../../../utils/permissions';
+import { todayIn, localDateKey, orgTimezone, userTimezone, audit, computeDays, parseDateOnly, shiftDateFor, policyForUser } from '../../../utils/attendanceRegister';
 import { AppError } from '../../../middleware/errorHandler';
 import { verifyAgainstOfficesResolved, extractClientIp, sumWorkedMinutes, detectPtrHostname, checkHostnameAgainstIp, distanceMeters, distanceFromOffice } from '../../../utils/attendanceVerification';
 import { parsePolygon, validatePolygon, toGeoJsonPolygon } from '../../../utils/geoPolygon';
@@ -10,6 +13,7 @@ import { recordTransition, lastGeofenceEvent, isUsableAccuracy, type GeofenceEve
 import { locationTrackingEnabled } from '../../../utils/attendanceAutoCheckout';
 import { sseManager, SSEEvent } from '../../../utils/sse';
 import { logAction } from '../../../utils/auditLog';
+import { linkOfficeToLocation, syncLocationActive } from '../../../utils/officeLocationLink';
 import {
   DescriptorSchema, SelfieSchema, MAX_ENROLLMENT_SAMPLES, assertPlausibleDescriptor,
   getOrCreateAttendancePolicy, checkFaceSignal, faceNotEnrolledError, faceRequiredError,
@@ -20,11 +24,19 @@ import {
 } from '../../../utils/attendanceRules';
 import { recordHeartbeat } from '../../../utils/attendanceAutoCheckout';
 import { sendPushToUser } from '../../../utils/webPush';
+import { minutesBeforeShiftEnd } from '../../../utils/attendanceEngine';
+import { lateWarningOnCheckIn, attendanceAlertRecipients, fmtMinutes, localClock } from '../../../utils/attendanceAlerts';
+import { createNotification } from '../../notifications/notifications.controller';
 
-function todayDateOnly(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-}
+/**
+ * An open session younger than this is "still running" (same rule the engine
+ * uses). Looking it up by age instead of by today's date lets a night shift
+ * that started yesterday evening be checked out after midnight.
+ */
+const OPEN_SESSION_MS = 20 * 3_600_000;
+const openSessionWhere = (userId: string) => ({
+  userId, checkInAt: { not: null, gte: new Date(Date.now() - OPEN_SESSION_MS) }, checkOutAt: null,
+});
 
 const CheckSchema = z.object({
   lat: z.number(),
@@ -33,6 +45,8 @@ const CheckSchema = z.object({
   faceDescriptor: DescriptorSchema.optional(),
   /** Small JPEG data URL captured with the descriptor; stored as evidence when the policy keeps selfies */
   selfie: SelfieSchema.optional(),
+  /** Why the person is leaving early — required when the policy group asks for it (check-out only) */
+  earlyReason: z.string().trim().max(500).optional(),
 });
 
 interface VerifiedSignals {
@@ -69,7 +83,7 @@ async function verifySignals(
   if (rule.enforce && rule.location && rule.mode === 'ALL' && offices.length === 0) {
     throw new AppError(400, 'No office location is configured yet — ask an admin to set one up in HR Settings.');
   }
-  const ip = extractClientIp(req.headers as Record<string, unknown>, req.socket.remoteAddress);
+  const ip = extractClientIp(req);
   // Resolved variant: DDNS hostname entries in an office's allowlist are
   // expanded to their current IPs at verification time (attendanceVerification.ts).
   const geo = await verifyAgainstOfficesResolved(offices, input.lat, input.lng, ip);
@@ -160,15 +174,15 @@ export async function checkIn(req: AuthRequest, res: Response, next: NextFunctio
     const { lat, lng, faceDescriptor, selfie } = CheckSchema.parse(req.body);
     const orgId = req.user!.orgId;
     const userId = req.user!.id;
-    const date = todayDateOnly();
+    // The day this session belongs to is the date its shift started, in the
+    // person's time zone (policy group, else organisation) — not the server's
+    // UTC date, and for a night shift checked into after midnight, yesterday.
+    const date = shiftDateFor((await policyForUser(orgId, userId)).policy);
 
-    // Block only if there's already an OPEN session today (checked in, not
-    // yet checked out) — a completed earlier session (lunch break, a
-    // finished half-shift) no longer blocks a new check-in the way a single
-    // check-in/out pair per day used to.
-    const openSession = await prisma.attendanceRecord.findFirst({
-      where: { userId, date, checkInAt: { not: null }, checkOutAt: null },
-    });
+    // Block only if there's already an OPEN session (checked in, not yet
+    // checked out) — a completed earlier session (lunch break, a finished
+    // half-shift) doesn't block a new check-in.
+    const openSession = await prisma.attendanceRecord.findFirst({ where: openSessionWhere(userId) });
     if (openSession) throw new AppError(400, "You're already checked in — check out first before starting a new session.");
 
     const policy = await getOrCreateAttendancePolicy(orgId);
@@ -188,23 +202,46 @@ export async function checkIn(req: AuthRequest, res: Response, next: NextFunctio
     logAction(userId, 'CREATE', 'AttendanceRecord', record.id, { action: 'check_in', passed: v.passed, faceVerified: v.faceOk ?? undefined });
     await recordCheckInCrossing(orgId, userId, record.id, v, lat, lng);
     sseManager.broadcastAll(orgId, SSEEvent.ATTENDANCE_UPDATED, { userId, type: 'check_in' });
-    res.json(record);
+    // Late warnings (when the policy group uses them): tells the employee which warning this is.
+    const lateWarning = await lateWarningOnCheckIn(orgId, userId, date, record.checkInAt!);
+    res.json({ ...record, lateWarning });
   } catch (err) { next(err); }
 }
 
 /** POST /hr/attendance/check-out — closes the currently-open session. */
 export async function checkOut(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { lat, lng, faceDescriptor, selfie } = CheckSchema.parse(req.body);
+    const { lat, lng, faceDescriptor, selfie, earlyReason } = CheckSchema.parse(req.body);
     const orgId = req.user!.orgId;
     const userId = req.user!.id;
-    const date = todayDateOnly();
-
+    // The open session may have started yesterday (night shift); it keeps its own date.
     const openSession = await prisma.attendanceRecord.findFirst({
-      where: { userId, date, checkInAt: { not: null }, checkOutAt: null },
+      where: openSessionWhere(userId),
       orderBy: { checkInAt: 'desc' },
     });
     if (!openSession) throw new AppError(400, "You haven't checked in yet — nothing to check out of.");
+
+    // Leaving early needs a reason when the person's policy group asks for one
+    // (not on a weekly off or holiday, nor with an afternoon half-day leave).
+    const now = new Date();
+    const { policy: shift, locationId } = await policyForUser(orgId, userId);
+    let earlyBy = 0;
+    if (shift.earlyCheckoutReasonEnabled) {
+      const before = minutesBeforeShiftEnd(shift, now);
+      if (before > (shift.earlyCheckoutReasonMinutes ?? 10)) {
+        const d = openSession.date;
+        const off = shift.weeklyOffs.includes(d.getUTCDay())
+          || (await prisma.holiday.findMany({ where: { orgId, date: d, isOptional: false }, select: { locationIds: true } }))
+            .some(h => h.locationIds.length === 0 || (!!locationId && h.locationIds.includes(locationId)));
+        const pmLeave = await prisma.leaveRequest.count({ where: { orgId, userId, status: 'APPROVED', startDate: { lte: d }, endDate: { gte: d }, OR: [{ halfDay: false }, { halfDayPeriod: 'PM' }] } });
+        if (!off && !pmLeave) earlyBy = before;
+      }
+    }
+    if (earlyBy && (!earlyReason || earlyReason.length < 3)) {
+      const err = new AppError(428, `You're checking out ${fmtMinutes(earlyBy)} before your shift ends at ${shift.shiftEnd}. Please give a reason — it goes to your manager, team lead and HR.`);
+      (err as any).code = 'EARLY_CHECKOUT_REASON';
+      throw err;
+    }
 
     // By default the check-out rule is recorded but not enforced — an employee
     // who legitimately leaves the office (client visit, end of day from home)
@@ -215,7 +252,8 @@ export async function checkOut(req: AuthRequest, res: Response, next: NextFuncti
     const record = await prisma.attendanceRecord.update({
       where: { id: openSession.id },
       data: {
-        checkOutAt: new Date(), checkOutLat: lat, checkOutLng: lng, checkOutIp: v.ip,
+        checkOutAt: now, checkOutLat: lat, checkOutLng: lng, checkOutIp: v.ip,
+        ...(earlyBy ? { earlyCheckoutReason: earlyReason!, earlyCheckoutMinutes: earlyBy } : {}),
         checkOutLocationOk: v.locationOk, checkOutNetworkOk: v.networkOk,
         checkOutFaceOk: v.faceOk, checkOutFaceDistance: v.faceDistance, checkOutPassed: v.passed,
         checkOutSource: 'SELF', outsideSince: null,
@@ -223,9 +261,22 @@ export async function checkOut(req: AuthRequest, res: Response, next: NextFuncti
       },
     });
 
-    logAction(userId, 'UPDATE', 'AttendanceRecord', record.id, { action: 'check_out', passed: v.passed, faceVerified: v.faceOk ?? undefined });
+    logAction(userId, 'UPDATE', 'AttendanceRecord', record.id, { action: 'check_out', passed: v.passed, faceVerified: v.faceOk ?? undefined, ...(earlyBy ? { earlyMinutes: earlyBy } : {}) });
     await recordCheckInCrossing(orgId, userId, record.id, v, lat, lng, 'CHECK_OUT');
     sseManager.broadcastAll(orgId, SSEEvent.ATTENDANCE_UPDATED, { userId, type: 'check_out' });
+    if (earlyBy) {
+      // Tell the reporting manager, team lead(s) and HR, with the reason.
+      const me = await prisma.user.findUnique({ where: { id: userId }, select: { name: true } });
+      const recipients = await attendanceAlertRecipients(orgId, userId);
+      for (const r of recipients) {
+        await createNotification({
+          orgId, userId: r.userId, type: 'ATTENDANCE_EARLY_CHECKOUT',
+          title: `${me?.name ?? 'An employee'} checked out ${fmtMinutes(earlyBy)} early`,
+          body: `Left at ${localClock(now, shift.timezone)}; shift ends ${shift.shiftEnd}. Reason: ${earlyReason}`,
+          entityType: 'ATTENDANCE_RECORD', entityId: record.id,
+        }).catch(() => {});
+      }
+    }
     res.json(record);
   } catch (err) { next(err); }
 }
@@ -235,7 +286,7 @@ export async function myAttendance(req: AuthRequest, res: Response, next: NextFu
   try {
     const orgId = req.user!.orgId;
     const userId = req.user!.id;
-    const month = (req.query.month as string) || new Date().toISOString().slice(0, 7);
+    const month = (req.query.month as string) || localDateKey(new Date(), await userTimezone(orgId, userId)).slice(0, 7);
     const [y, m] = month.split('-').map(Number);
     const from = new Date(Date.UTC(y, m - 1, 1));
     const to = new Date(Date.UTC(y, m, 1));
@@ -252,11 +303,17 @@ export async function myAttendance(req: AuthRequest, res: Response, next: NextFu
 export async function todayStatus(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const orgId = req.user!.orgId;
-    const date = todayDateOnly();
+    const date = todayIn(await orgTimezone(orgId));
 
+    // HR / admins see everyone; a TL or manager sees the people below them.
+    let only: string[] | undefined;
+    if (!(await isOrgWide(req, 'hr.attendance.read'))) {
+      only = (await getPermCtx(req.user!)).reportUserIds;
+      if (only.length === 0) throw new AppError(403, 'Only managers with a team, HR or admins can see this');
+    }
     const [users, records] = await Promise.all([
-      prisma.user.findMany({ where: { orgId, isActive: true }, select: { id: true, name: true, role: true, avatarUrl: true } }),
-      prisma.attendanceRecord.findMany({ where: { orgId, date }, orderBy: { checkInAt: 'asc' } }),
+      prisma.user.findMany({ where: { orgId, isActive: true, ...(only ? { id: { in: only } } : {}) }, select: { id: true, name: true, role: true, avatarUrl: true } }),
+      prisma.attendanceRecord.findMany({ where: { orgId, date, ...(only ? { userId: { in: only } } : {}) }, orderBy: { checkInAt: 'asc' } }),
     ]);
     const byUser = new Map<string, typeof records>();
     for (const r of records) {
@@ -305,7 +362,7 @@ export async function listAttendance(req: AuthRequest, res: Response, next: Next
 
 const ManualEntrySchema = z.object({
   userId: z.string(),
-  date: z.string(), // YYYY-MM-DD
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD'),
   checkInAt: z.string().nullable().optional(),
   checkOutAt: z.string().nullable().optional(),
   notes: z.string().optional(),
@@ -323,18 +380,29 @@ export async function manualEntry(req: AuthRequest, res: Response, next: NextFun
     const target = await prisma.user.findFirst({ where: { id: data.userId, orgId } });
     if (!target) throw new AppError(404, 'User not found');
 
-    const [y, m, d] = data.date.split('-').map(Number);
-    const date = new Date(Date.UTC(y, m - 1, d));
+    const date = parseDateOnly(data.date);
+    const checkInAt = data.checkInAt ? new Date(data.checkInAt) : null;
+    const checkOutAt = data.checkOutAt ? new Date(data.checkOutAt) : null;
+    if ((checkInAt && isNaN(checkInAt.getTime())) || (checkOutAt && isNaN(checkOutAt.getTime()))) throw new AppError(400, 'Invalid time');
+    if (!checkInAt) throw new AppError(400, 'A session needs a check-in time');
+    if (checkOutAt && checkOutAt <= checkInAt) throw new AppError(400, 'Check-out must be after check-in');
+    // Refuse a session that overlaps one already recorded that day.
+    const existing = await prisma.attendanceRecord.findMany({ where: { orgId, userId: data.userId, date } });
+    const inT = checkInAt.getTime(), outT = checkOutAt ? checkOutAt.getTime() : Number.POSITIVE_INFINITY;
+    if (existing.some(s => (s.checkInAt?.getTime() ?? 0) < outT && (s.checkOutAt?.getTime() ?? Number.POSITIVE_INFINITY) > inT)) {
+      throw new AppError(409, 'That session overlaps one already recorded that day');
+    }
 
     const record = await prisma.attendanceRecord.create({
-      data: {
-        orgId, userId: data.userId, date,
-        checkInAt: data.checkInAt ? new Date(data.checkInAt) : undefined,
-        checkOutAt: data.checkOutAt ? new Date(data.checkOutAt) : undefined,
-        notes: data.notes, source: 'MANUAL',
-      },
+      data: { orgId, userId: data.userId, date, checkInAt, checkOutAt, notes: data.notes, source: 'MANUAL' },
     });
 
+    // Same trail as every other correction, then refresh the day's status.
+    await audit(orgId, req.user!.id, {
+      userId: data.userId, date, entityType: 'ATTENDANCE_RECORD', entityId: record.id, action: 'REGULARISE',
+      before: null, after: { checkInAt: record.checkInAt, checkOutAt: record.checkOutAt }, reason: data.notes || 'Session added by HR',
+    });
+    await computeDays(orgId, data.userId, date, date);
     logAction(req.user!.id, 'CREATE', 'AttendanceRecord', record.id, { action: 'manual_entry', targetUserId: data.userId });
     sseManager.broadcastAll(orgId, SSEEvent.ATTENDANCE_UPDATED, { userId: data.userId, type: 'manual' });
     res.json(record);
@@ -431,7 +499,7 @@ export async function listOfficeLocations(req: AuthRequest, res: Response, next:
 // can never disagree with what actually gets verified at check-in time.
 export async function myIp(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const ip = extractClientIp(req.headers as Record<string, unknown>, req.socket.remoteAddress);
+    const ip = extractClientIp(req);
     res.json({ ip });
   } catch (err) { next(err); }
 }
@@ -444,7 +512,7 @@ export async function myIp(req: AuthRequest, res: Response, next: NextFunction) 
 // the admin to a DDNS hostname instead.
 export async function myHost(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const ip = extractClientIp(req.headers as Record<string, unknown>, req.socket.remoteAddress);
+    const ip = extractClientIp(req);
     const ptr = await detectPtrHostname(ip);
     res.json({ ip, host: ptr?.host ?? null, verified: ptr?.verified ?? false });
   } catch (err) { next(err); }
@@ -459,7 +527,7 @@ const CheckHostSchema = z.object({ host: z.string().min(1).max(253).regex(/^[a-z
 export async function checkHost(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const { host } = CheckHostSchema.parse({ host: req.query.host });
-    const ip = extractClientIp(req.headers as Record<string, unknown>, req.socket.remoteAddress);
+    const ip = extractClientIp(req);
     const result = await checkHostnameAgainstIp(host, ip);
     res.json({ ...result, yourIp: ip });
   } catch (err) { next(err); }
@@ -470,6 +538,8 @@ export async function createOfficeLocation(req: AuthRequest, res: Response, next
     const data = OfficeLocationSchema.parse(req.body);
     const payload = officeLocationData(data);
     const location = await prisma.officeLocation.create({ data: { ...payload, orgId: req.user!.orgId } });
+    // Link to an HR Location so it shows in the Add Person "Location" dropdown.
+    location.locationId = await linkOfficeToLocation(req.user!.orgId, location);
     logAction(req.user!.id, 'CREATE', 'OfficeLocation', location.id, { geofenceType: payload.geofenceType });
     res.status(201).json(location);
   } catch (err) { next(err); }
@@ -489,6 +559,8 @@ export async function updateOfficeLocation(req: AuthRequest, res: Response, next
         ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
       },
     });
+    if (!location.locationId) location.locationId = await linkOfficeToLocation(req.user!.orgId, location);
+    else if (data.isActive !== undefined) await syncLocationActive(req.user!.orgId, location.locationId);
     logAction(req.user!.id, 'UPDATE', 'OfficeLocation', location.id, { geofenceType: payload.geofenceType });
     res.json(location);
   } catch (err) { next(err); }
@@ -697,7 +769,7 @@ export async function liveLocations(req: AuthRequest, res: Response, next: NextF
     if (!policy.shareLiveLocation) throw new AppError(403, 'Live location sharing is switched off for your organisation — enable it under HR Settings → Attendance.');
     const [sessions, offices] = await Promise.all([
       prisma.attendanceRecord.findMany({
-        where: { orgId, checkInAt: { not: null }, checkOutAt: null },
+        where: { orgId, checkInAt: { not: null, gte: new Date(Date.now() - OPEN_SESSION_MS) }, checkOutAt: null },
         include: { user: { select: { id: true, name: true, role: true, avatarUrl: true, department: true } } },
         orderBy: { checkInAt: 'asc' },
       }),
@@ -739,7 +811,7 @@ export async function locationTrail(req: AuthRequest, res: Response, next: NextF
     if (!policy.shareLiveLocation) throw new AppError(403, 'Live location sharing is switched off for your organisation.');
     const user = await prisma.user.findFirst({ where: { id: req.params.userId, orgId }, select: { id: true, name: true } });
     if (!user) throw new AppError(404, 'User not found');
-    const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : new Date().toISOString().slice(0, 10);
+    const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : localDateKey(new Date(), await orgTimezone(orgId));
     const from = new Date(`${dateStr}T00:00:00.000Z`);
     const to = new Date(from.getTime() + 86_400_000);
     const [pings, sessions] = await Promise.all([

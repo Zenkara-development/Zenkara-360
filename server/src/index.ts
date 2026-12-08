@@ -1,13 +1,9 @@
-// MUST be the first import. Imports run before this file's body, and many
-// modules read process.env once at load (ADMIN_NOTIFY_EMAIL, FRONTEND_URL,
-// APP_URL, Google/VAPID keys…) — a dotenv.config() call further down ran too
-// late, so every one of those silently got its fallback when set via .env.
-import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
 import rateLimit from 'express-rate-limit';
+import dotenv from 'dotenv';
 import { validateEnv } from './utils/env';
 import { authRouter } from './modules/core/auth/auth.routes';
 import { usersRouter } from './modules/core/users/users.routes';
@@ -38,6 +34,7 @@ import { portalRouter } from './modules/portal/portal.routes';
 import { portalUsersRouter } from './modules/portal/portalUsers.routes';
 import { billingRouter } from './modules/billing/billing.routes';
 import { sweepAutoCheckouts, purgeOldLocationPings } from './utils/attendanceAutoCheckout';
+import { completeDueExits } from './utils/employeeLifecycle';
 import { analyticsRouter } from './modules/analytics/analytics.routes';
 import { eventsRouter } from './modules/events/events.routes';
 import { slackRouter } from './modules/slack/slack.routes';
@@ -82,10 +79,14 @@ import { employeesRouter } from './modules/hr/employees/employees.routes';
 // modules/people/people.controller.ts for why they stay separate underneath.
 import { peopleRouter } from './modules/people/people.routes';
 import { orgStructureRouter } from './modules/hr/org/orgStructure.routes';
+import { workReportsRouter } from './modules/hr/workReports/workReports.routes';
+import { orgCalendarRouter } from './modules/hr/calendar/orgCalendar.routes';
 import { tasksRouter } from './modules/tasks/tasks.routes';
 import { approvalsRouter } from './modules/approvals/approvals.routes';
 import { permissionsRouter } from './modules/permissions/permissions.routes';
 import { knowledgeRouter } from './modules/knowledge/knowledge.routes';
+import { devicesRouter } from './modules/devices/devices.routes';
+import { purgeOldDeviceEvents } from './modules/devices/devices.service';
 import { seedPermissionCatalog } from './utils/permissions';
 import { ensureVectorIndex } from './utils/rag';
 import { expireOverdueApprovals } from './utils/approvals';
@@ -101,6 +102,8 @@ import { syncAllEmailAccounts } from './utils/email-sync';
 import { errorHandler } from './middleware/errorHandler';
 import { prisma } from './utils/prisma';
 import { sseManager } from './utils/sse';
+
+dotenv.config();
 
 // Fail fast on missing/placeholder env config — before any route, poller, or
 // DB work starts. See utils/env.ts for what's required and why.
@@ -119,7 +122,9 @@ const isProd = process.env.NODE_ENV === 'production';
 // unlimited hops would let a client spoof X-Forwarded-For to dodge rate
 // limits entirely. Behind the docker-compose stack (Caddy → nginx → here)
 // there are two hops, so TRUST_PROXY_HOPS=2 is set in docker-compose.yml.
-app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS) || 1);
+// 0 = no proxy in front (requests come straight from browsers): then any
+// X-Forwarded-For header is ignored, so nobody can claim the office IP.
+app.set('trust proxy', process.env.TRUST_PROXY_HOPS !== undefined && process.env.TRUST_PROXY_HOPS !== '' ? Number(process.env.TRUST_PROXY_HOPS) : 1);
 
 // ─── Security headers ─────────────────────────────────────────────────────────
 app.use(helmet({
@@ -208,6 +213,21 @@ app.use('/api/auth/forgot-password', authLimiter);
 app.use('/api/auth/reset-password', authLimiter);
 app.use('/api/auth/google', authLimiter);
 app.use('/api/admin/users/invite', authLimiter);
+
+// Unauthenticated write endpoints reachable by anyone with a link/ticket id:
+// cap per IP so they can't be used to spam ratings, mass-trigger portal
+// access e-mails (inbox flooding), or hammer quote acceptance.
+const publicWriteLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again later' },
+  skip: (req) => !isProd || req.method === 'GET',
+});
+app.use('/api/csat/submit', publicWriteLimiter);
+app.use('/api/portal/request-access', publicWriteLimiter);
+app.use('/api/quotes/public', publicWriteLimiter);
 
 // ─── Health check ─────────────────────────────────────────────────────────────
 app.get('/health', async (_req, res) => {
@@ -328,10 +348,14 @@ app.use('/api/jobs', jobsRouter);
 app.use('/api/hr/employees', employeesRouter);
 app.use('/api/people', peopleRouter);
 app.use('/api/hr/org', orgStructureRouter);
+app.use('/api/work-reports', workReportsRouter);
+app.use('/api/hr/calendar', orgCalendarRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/approvals', approvalsRouter);
 app.use('/api/permissions', permissionsRouter);
 app.use('/api/knowledge', knowledgeRouter);
+// Raspberry Pi attendance terminals (device-authenticated; see modules/devices)
+app.use('/api/devices', devicesRouter);
 
 // ─── Error handler ───────────────────────────────────────────────────────────
 app.use(errorHandler);
@@ -348,6 +372,21 @@ const server = app.listen(PORT, () => {
 // admin who has already tightened SALES_REP from ALL to TEAM does not get it
 // reset by the next deploy. Failing here must not stop the server — the engine
 // falls back to LEGACY_ROLE_GRANTS, which is exactly the pre-existing behavior.
+// DISABLE_BACKGROUND_JOBS=1 skips every startup write and poller below. Use it
+// when this process shares a database with another running server (e.g. a dev
+// PC tunnelled to production): that server already runs them, and running
+// them twice would sync mailboxes, auto check-out people, complete exits and
+// rewrite role permissions from this copy of the code.
+const BACKGROUND_JOBS_OFF = /^(1|true|yes)$/i.test(process.env.DISABLE_BACKGROUND_JOBS ?? '');
+if (BACKGROUND_JOBS_OFF) console.log('[server] DISABLE_BACKGROUND_JOBS is set: no pollers, no startup seeding');
+
+// Handles to every interval started in this file, so shutdown() can stop
+// them — otherwise a poller can fire mid-shutdown and get killed halfway
+// through a send (the job queue's stall recovery papers over that, but not
+// starting new work at all is strictly better).
+const pollers: NodeJS.Timeout[] = [];
+
+if (!BACKGROUND_JOBS_OFF) {
 seedPermissionCatalog()
   .then(() => console.log('[permissions] catalog and built-in roles are up to date'))
   .catch(err => console.error('[permissions] seed failed; falling back to legacy role grants', err));
@@ -355,12 +394,6 @@ seedPermissionCatalog()
 // Prepare the pgvector column/index if the extension is installed. No-ops
 // cleanly on databases without it — RAG then uses the in-process cosine path.
 ensureVectorIndex().catch(err => console.error('[rag] vector index setup failed', err));
-
-// Handles to every interval started in this file, so shutdown() can stop
-// them — otherwise a poller can fire mid-shutdown and get killed halfway
-// through a send (the job queue's stall recovery papers over that, but not
-// starting new work at all is strictly better).
-const pollers: NodeJS.Timeout[] = [];
 
 // Expire approval requests that blew past their deadline, every 15 minutes.
 pollers.push(setInterval(() => {
@@ -370,9 +403,12 @@ pollers.push(setInterval(() => {
 }, 15 * 60 * 1000));
 
 // Purge expired refresh tokens once per hour
-pollers.push(setInterval(async () => {
-  const { count } = await prisma.refreshToken.deleteMany({ where: { expiresAt: { lt: new Date() } } });
-  if (count > 0) console.log(`[cleanup] Deleted ${count} expired refresh tokens`);
+pollers.push(setInterval(() => {
+  // .catch is essential: an unhandled rejection here (one DB blip) hits the
+  // process-level handler below and restarts the whole server.
+  prisma.refreshToken.deleteMany({ where: { expiresAt: { lt: new Date() } } })
+    .then(({ count }) => { if (count > 0) console.log(`[cleanup] Deleted ${count} expired refresh tokens`); })
+    .catch(err => console.error('[cleanup] refresh-token purge failed', err));
 }, 60 * 60 * 1000));
 
 // Email sync: run immediately on startup, then every 5 minutes
@@ -386,9 +422,19 @@ pollers.push(setInterval(() => {
     .catch(err => console.error('[attendance] auto check-out sweep failed', err));
 }, 60 * 1000));
 
+// HR: people whose notice period has ended become EXITED (login off), hourly
+pollers.push(setInterval(() => {
+  completeDueExits().then(n => { if (n) console.log(`[hr] completed ${n} exit(s) past their last working day`); }).catch(err => console.error('[hr] exit completion failed', err));
+}, 60 * 60 * 1000));
+
 // Attendance: drop location pings past each org's retention, hourly
 pollers.push(setInterval(() => {
   purgeOldLocationPings().then(n => { if (n) console.log(`[attendance] purged ${n} old location pings`); }).catch(() => {});
+}, 60 * 60 * 1000));
+
+// Attendance terminals: drop old attempt logs, mark crashed attempts failed, hourly
+pollers.push(setInterval(() => {
+  purgeOldDeviceEvents().then(n => { if (n) console.log(`[devices] purged ${n} old terminal events`); }).catch(() => {});
 }, 60 * 60 * 1000));
 
 // Schedule reminders: check for due WhatsApp notifications every minute
@@ -415,6 +461,7 @@ startSlaMonitorPoller();
 // instead of just logging and dropping the message) and retries them with
 // exponential backoff — see utils/jobQueue.ts.
 startJobQueuePoller();
+} // end !BACKGROUND_JOBS_OFF
 
 // ─── Crash safety net ────────────────────────────────────────────────────────
 // On Node 20 an unhandled promise rejection TERMINATES the process — and this
