@@ -77,15 +77,18 @@ export function CardHeader({
   className?: string;
 }) {
   return (
-    <div className={`flex items-start justify-between gap-3 ${className}`}>
-      <div className="flex items-start gap-2.5 min-w-0">
+    /* flex-wrap + a 12rem basis on the title: on a phone the actions drop to
+       their own line instead of squeezing the title to "Holi…" and the
+       subtitle to one word per line. */
+    <div className={`flex flex-wrap items-start justify-between gap-x-3 gap-y-2 ${className}`}>
+      <div className="flex items-start gap-2.5 min-w-0 flex-1 basis-[12rem]">
         {icon && <span className="card-header-icon shrink-0 text-fg-muted mt-0.5">{icon}</span>}
         <div className="min-w-0">
           <h3 className="card-header-title text-[13.5px] font-semibold text-fg tracking-tight truncate">{title}</h3>
           {subtitle && <p className="text-[12px] text-fg-muted mt-0.5 leading-relaxed">{subtitle}</p>}
         </div>
       </div>
-      {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
     </div>
   );
 }

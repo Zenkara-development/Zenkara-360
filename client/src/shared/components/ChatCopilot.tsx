@@ -175,7 +175,8 @@ export function ChatCopilot() {
 
   return (
     <>
-      {/* Launcher — the robot itself, with a soft glow and a hover greeting */}
+      {/* Launcher — the robot itself, with a soft glow and a hover greeting.
+          Smaller on phones: at 84×96 it covered buttons in the bottom-right corner. */}
       {!open && (
         <button
           type="button"
@@ -185,7 +186,7 @@ export function ChatCopilot() {
           onMouseLeave={() => setLauncherHover(false)}
           onFocus={() => setLauncherHover(true)}
           onBlur={() => setLauncherHover(false)}
-          className="robot-launcher fixed bottom-2 right-2 sm:bottom-3 sm:right-3 z-40 w-[84px] h-[96px] sm:w-[96px] sm:h-[110px]
+          className="robot-launcher fixed bottom-2 right-2 sm:bottom-3 sm:right-3 z-40 w-[56px] h-[64px] sm:w-[96px] sm:h-[110px]
                      rounded-[28px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
         >
           <span className="robot-halo" aria-hidden="true" />

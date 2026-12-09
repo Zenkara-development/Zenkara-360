@@ -95,12 +95,15 @@ function LeaveTypesSection() {
       ) : (
         <div className="space-y-2">
           {(data || []).map(t => (
-            <div key={t.id} className="flex items-center justify-between gap-3 p-3 border border-line-subtle rounded-card flex-wrap">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: t.color }} />
-                <span className="font-medium text-fg text-sm truncate" title={t.name}>{t.name}</span>
-                <span className="text-xs text-fg-subtle tabular-nums">{t.isUnlimited ? 'Unlimited' : `${t.annualQuota} days/yr`} · {t.isPaid ? 'Paid' : 'Unpaid'}{t.carryForward ? ' · carry-forward' : ''}{t.accrual === 'MONTHLY' ? ' · monthly' : ''}{t.isCompOff ? ' · comp-off' : ''}{t.approvalFlow && t.approvalFlow !== 'MANAGER' ? ` · ${FLOW_LABEL[t.approvalFlow]}` : ''}</span>
-                {!t.isActive && <Badge variant="gray">Inactive</Badge>}
+            <div key={t.id} className="flex items-center justify-between gap-3 p-3 border border-line-subtle rounded-card">
+              {/* Name on top, details below — side by side they squeezed the name to "Earne…" on a phone. */}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: t.color }} />
+                  <span className="font-medium text-fg text-sm truncate" title={t.name}>{t.name}</span>
+                  {!t.isActive && <Badge variant="gray">Inactive</Badge>}
+                </div>
+                <p className="text-xs text-fg-subtle tabular-nums mt-0.5 pl-[18px]">{t.isUnlimited ? 'Unlimited' : `${t.annualQuota} days/yr`} · {t.isPaid ? 'Paid' : 'Unpaid'}{t.carryForward ? ' · carry-forward' : ''}{t.accrual === 'MONTHLY' ? ' · monthly' : ''}{t.isCompOff ? ' · comp-off' : ''}{t.approvalFlow && t.approvalFlow !== 'MANAGER' ? ` · ${FLOW_LABEL[t.approvalFlow]}` : ''}</p>
               </div>
               <RowActions items={[
                 { label: 'Edit', icon: <Pencil size={13} />, onClick: () => openEdit(t) },

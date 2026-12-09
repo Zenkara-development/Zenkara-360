@@ -389,7 +389,7 @@ export function UsersPage() {
 
       <PageBody>
         {/* Role summary */}
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 min-[480px]:grid-cols-3 lg:grid-cols-6 gap-3">
           {ROLES.map(role => (
             <StatTile key={role} label={role.replace(/_/g, ' ')} value={roleGroups[role]} />
           ))}

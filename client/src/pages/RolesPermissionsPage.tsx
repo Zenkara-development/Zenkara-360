@@ -459,8 +459,9 @@ export default function RolesPermissionsPage() {
                 >
                   <Shield size={15} className="text-fg-subtle shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <p className="text-[13.5px] font-medium text-fg truncate">{r.name}</p>
+                    {/* flex-wrap: on a phone the badges move under the name instead of squeezing it to nothing */}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <p className="text-[13.5px] font-medium text-fg truncate max-w-full">{r.name}</p>
                       {r.isSystem && <Badge variant="gray">Built-in</Badge>}
                       {r.orgId === null && <Badge variant="blue">Template</Badge>}
                     </div>
