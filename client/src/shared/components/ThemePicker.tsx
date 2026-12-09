@@ -93,10 +93,10 @@ export function ThemePicker() {
             </button>
           </div>
 
-          <div className="p-4 space-y-5">
+          <div className="p-4 space-y-4">
             {/* ── Visual style ── */}
             <div>
-              <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-widest mb-3">
+              <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-widest mb-2.5">
                 Visual style
               </p>
               <div className="grid grid-cols-2 gap-2">
@@ -109,13 +109,13 @@ export function ThemePicker() {
                       key={s}
                       onClick={() => setStyle(s)}
                       aria-pressed={active}
-                      className={`theme-swatch relative text-left p-3 border rounded-card transition-all ${
+                      className={`theme-swatch relative text-left p-2.5 border rounded-card transition-all ${
                         active
                           ? 'border-accent bg-accent-soft'
                           : 'border-line-subtle bg-surface-sunken hover:border-line-strong'
                       }`}
                     >
-                      <div className="mb-2.5 space-y-1.5" aria-hidden="true">
+                      <div className="mb-2 space-y-1.5" aria-hidden="true">
                         <div
                           className="w-full h-7 bg-white border border-slate-200 overflow-hidden"
                           style={{ borderRadius: geo.radius, boxShadow: geo.shadow }}
@@ -155,7 +155,7 @@ export function ThemePicker() {
 
             {/* ── Colour mode ── */}
             <div>
-              <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-widest mb-3">
+              <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-widest mb-2.5">
                 Colour mode
               </p>
               <button
@@ -168,10 +168,12 @@ export function ThemePicker() {
                   {dark ? <Moon size={14} className="text-accent" /> : <Sun size={14} className="text-amber-500" />}
                   {dark ? 'Dark' : 'Light'}
                 </span>
-                <span className={`relative w-9 h-5 rounded-full transition-colors ${dark ? 'bg-accent' : 'bg-line-strong'}`}>
+                <span className={`relative shrink-0 w-9 h-5 rounded-full transition-colors ${dark ? 'bg-accent' : 'bg-line-strong'}`}>
+                  {/* left-0.5 pins the knob inside the track — without it the knob
+                      took its static position (18px in) and slid out of the track. */}
                   <span
-                    className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                      dark ? 'translate-x-4' : 'translate-x-0.5'
+                    className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                      dark ? 'translate-x-4' : 'translate-x-0'
                     }`}
                   />
                 </span>
@@ -180,10 +182,10 @@ export function ThemePicker() {
 
             {/* ── Font ── */}
             <div>
-              <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-widest mb-3 flex items-center gap-1.5">
+              <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-widest mb-2.5 flex items-center gap-1.5">
                 <Type size={10} /> Font
               </p>
-              <div className="space-y-1">
+              <div className="grid grid-cols-2 gap-1.5">
                 {(Object.keys(FONT_LABELS) as ThemeFont[]).map(f => {
                   const active = font === f;
                   return (
@@ -191,21 +193,20 @@ export function ThemePicker() {
                       key={f}
                       onClick={() => setFont(f)}
                       aria-pressed={active}
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-btn text-left border transition-all ${
+                      title={FONT_SAMPLES[f]}
+                      className={`min-w-0 flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-btn text-left border transition-all ${
                         active
                           ? 'bg-accent-soft border-accent/30'
-                          : 'border-transparent hover:bg-surface-hover'
+                          : 'border-line-subtle bg-surface-sunken hover:border-line-strong'
                       }`}
                     >
                       <span
-                        className="text-[13px] font-medium text-fg"
+                        className="text-[12.5px] font-medium text-fg truncate"
                         style={{ fontFamily: FONT_LABELS[f].family }}
                       >
                         {FONT_SAMPLES[f]}
                       </span>
-                      {active
-                        ? <Check size={12} className="text-accent" />
-                        : <span className="text-[11px] text-fg-subtle italic opacity-60">Aa</span>}
+                      {active && <Check size={12} className="text-accent shrink-0" />}
                     </button>
                   );
                 })}

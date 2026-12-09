@@ -719,7 +719,7 @@ export default function OrgStructurePage() {
 
       <div className="flex-1 overflow-auto">
         <PageBody width="full">
-          <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <PastelStatCard variant="soft" tone="blue"   icon={Building2} label="Departments"  value={count(departments)}  onClick={() => setTab('departments')} />
             <PastelStatCard variant="soft" tone="purple" icon={Layers}    label="Designations" value={count(designations)} onClick={() => setTab('designations')} />
             <PastelStatCard variant="soft" tone="green"  icon={Users2}    label="Teams"        value={count(teams)}        onClick={() => setTab('teams')} />

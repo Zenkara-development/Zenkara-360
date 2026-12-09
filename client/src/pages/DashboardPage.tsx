@@ -282,7 +282,7 @@ export function DashboardPage() {
 
         {/* Overview */}
         {overview.length > 0 && (
-          <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${overview.length >= 4 ? 'xl:grid-cols-4' : overview.length === 3 ? 'xl:grid-cols-3' : ''}`}>
+          <div className={`grid ${overview.length > 1 ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'} gap-3 sm:gap-4 ${overview.length >= 4 ? 'xl:grid-cols-4' : overview.length === 3 ? 'xl:grid-cols-3' : ''}`}>
             {overview.map(o => (
               <PastelStatCard key={o.key} label={o.label} value={o.value} icon={o.icon} tone={o.tone} onClick={() => navigate(o.to)} />
             ))}

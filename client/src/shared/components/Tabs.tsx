@@ -47,12 +47,14 @@ export function Tabs<K extends string = string>({
   const containers: Record<string, string> = {
     underline: 'flex gap-1 border-b border-line-subtle overflow-x-auto',
     /* Linear-style segmented control: recessed tray, floating active chip. */
-    segmented: 'inline-flex items-center gap-0.5 rounded-btn border border-line-subtle bg-surface-sunken p-0.5',
+    /* max-w-full + scroll: on a phone a long tab row scrolls inside its tray
+       instead of pushing the whole page sideways (My Profile was 404px on 375). */
+    segmented: 'inline-flex items-center gap-0.5 rounded-btn border border-line-subtle bg-surface-sunken p-0.5 max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
     pill: 'flex gap-1.5 flex-wrap',
   };
 
   function itemCls(active: boolean, disabled?: boolean) {
-    const base = 'relative inline-flex items-center gap-1.5 font-medium transition-all whitespace-nowrap ' +
+    const base = 'relative inline-flex shrink-0 items-center gap-1.5 font-medium transition-all whitespace-nowrap ' +
       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring focus-visible:ring-inset';
     const off = disabled ? 'opacity-40 cursor-not-allowed' : '';
 

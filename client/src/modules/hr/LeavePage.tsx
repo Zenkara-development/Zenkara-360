@@ -43,7 +43,7 @@ function BalanceCards({ userId, year }: { userId?: string; year?: number }) {
   const { data, isLoading } = useBalances(userId, year);
   if (isLoading) return <SkeletonStats count={4} />;
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+    <div className="grid grid-cols-1 min-[480px]:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
       {(data || []).map((b, i) => (
         <PastelStatCard
           key={b.leaveType.id}
@@ -451,7 +451,7 @@ function MyLeave() {
 
   return (
     <div className="space-y-5">
-      <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <PastelStatCard variant="soft" tone="orange" icon={Clock3}       label="Pending"  value={isLoading ? '…' : countOf('PENDING')} />
         <PastelStatCard variant="soft" tone="green"  icon={CheckCircle2} label="Approved" value={isLoading ? '…' : countOf('APPROVED')} />
         <PastelStatCard variant="soft" tone="red"    icon={XCircle}      label="Rejected" value={isLoading ? '…' : countOf('REJECTED')} />

@@ -274,7 +274,13 @@ function CheckInWidget() {
 
   return (
     <Card padding="lg" className="text-center">
-      <p className="text-3xl font-bold text-fg tabular-nums">{fmtTime(now)}</p>
+      {/* The time big, the zone label small — together they wrapped onto two lines on a phone. */}
+      {(() => { const [, clock, zone] = fmtTime(now).match(/^(.*?)\s*(\(.*\))?$/) ?? []; return (
+        <p className="text-fg tabular-nums">
+          <span className="text-3xl font-bold">{clock}</span>
+          {zone && <span className="ml-1.5 text-sm font-medium text-fg-subtle whitespace-nowrap">{zone}</span>}
+        </p>
+      ); })()}
       <p className="text-sm text-fg-subtle mt-1">
         {new Intl.DateTimeFormat(undefined, { timeZone: timezone, weekday: 'long', month: 'long', day: 'numeric' }).format(now)}
       </p>
@@ -914,7 +920,7 @@ export default function AttendancePage() {
 
       <PageBody width="full" className={active === 'map' || active === 'offices' || active === 'register' ? 'max-w-7xl mx-auto' : 'max-w-4xl mx-auto'}>
         {showTeam && active !== 'me' && active !== 'offices' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-5">
             <PastelStatCard tone="blue"   icon={Users}     label={orgWide ? 'Total Employees' : 'My Team'} value={team.isLoading ? '…' : team.stats.total} />
             <PastelStatCard tone="green"  icon={UserCheck} label="Present"  value={team.isLoading ? '…' : team.stats.present} />
             <PastelStatCard tone="red"    icon={UserX}     label="Absent"   value={team.isLoading ? '…' : team.stats.absent} />
