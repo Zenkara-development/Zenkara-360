@@ -49,14 +49,14 @@ export function useResetDay() { const qc = useQueryClient(); return useMutation(
 export function useConvertToLeave() { const qc = useQueryClient(); return useMutation({ mutationFn: (d: { userId: string; date: string; leaveTypeId: string; halfDay?: boolean; halfDayPeriod?: 'AM' | 'PM'; reason: string }) => api.post('/hr/leave/convert', d).then(r => r.data), onSuccess: () => { inv(qc); qc.invalidateQueries({ queryKey: ['leave-requests'] }); } }); }
 
 // ─── Attendance requests (missed punch / WFH / on duty) ─────────────────────
-export type AttendanceRequestType = 'MISSED_PUNCH' | 'WFH' | 'ON_DUTY' | 'COMP_OFF';
+export type AttendanceRequestType = 'MISSED_PUNCH' | 'WFH' | 'ON_DUTY' | 'COMP_OFF' | 'EARLY_CHECKOUT';
 export interface AttendanceRequest {
   id: string; type: AttendanceRequestType; date: string; checkInAt: string | null; checkOutAt: string | null;
   reason: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'; decisionNote: string | null; decidedAt: string | null;
   createdAt: string; user: { id: string; name: string; avatarUrl?: string | null }; decider: { id: string; name: string } | null;
   canDecide?: boolean;
 }
-export const REQUEST_LABEL: Record<AttendanceRequestType, string> = { MISSED_PUNCH: 'Missed punch', WFH: 'Work from home', ON_DUTY: 'On duty', COMP_OFF: 'Comp-off' };
+export const REQUEST_LABEL: Record<AttendanceRequestType, string> = { MISSED_PUNCH: 'Missed punch', WFH: 'Work from home', ON_DUTY: 'On duty', COMP_OFF: 'Comp-off', EARLY_CHECKOUT: 'Early check-out' };
 export const useAttendanceRequests = (scope: 'mine' | 'team' | 'org', enabled = true) => useQuery<AttendanceRequest[]>({
   queryKey: ['attendance-requests', scope],
   queryFn: () => api.get('/hr/attendance/requests', { params: { scope } }).then(r => r.data),

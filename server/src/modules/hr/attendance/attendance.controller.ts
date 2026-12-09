@@ -34,6 +34,8 @@ import { createNotification } from '../../notifications/notifications.controller
  * that started yesterday evening be checked out after midnight.
  */
 const OPEN_SESSION_MS = 20 * 3_600_000;
+/** An approved early check-out may be used this long before its time. */
+const EARLY_PERMISSION_GRACE_MS = 15 * 60_000;
 const openSessionWhere = (userId: string) => ({
   userId, checkInAt: { not: null, gte: new Date(Date.now() - OPEN_SESSION_MS) }, checkOutAt: null,
 });
@@ -237,11 +239,28 @@ export async function checkOut(req: AuthRequest, res: Response, next: NextFuncti
         if (!off && !pmLeave) earlyBy = before;
       }
     }
-    if (earlyBy && (!earlyReason || earlyReason.length < 3)) {
-      const err = new AppError(428, `You're checking out ${fmtMinutes(earlyBy)} before your shift ends at ${shift.shiftEnd}. Please give a reason — it goes to your manager, team lead and HR.`);
-      (err as any).code = 'EARLY_CHECKOUT_REASON';
-      throw err;
+    // An approved early check-out permission for this day covers leaving from
+    // its time (15 minutes' grace) — no reason asked, nobody alerted again.
+    let permission: { id: string; reason: string; checkOutAt: Date | null } | null = null;
+    let pendingPermission = false;
+    if (earlyBy) {
+      const asked = await prisma.attendanceRequest.findMany({
+        where: { orgId, userId, date: openSession.date, type: 'EARLY_CHECKOUT', status: { in: ['APPROVED', 'PENDING'] } },
+        select: { id: true, status: true, reason: true, checkOutAt: true },
+      }).catch(() => [] as { id: string; status: string; reason: string; checkOutAt: Date | null }[]);
+      permission = asked.find(r => r.status === 'APPROVED' && (!r.checkOutAt || r.checkOutAt.getTime() - EARLY_PERMISSION_GRACE_MS <= now.getTime())) ?? null;
+      pendingPermission = asked.some(r => r.status === 'PENDING');
+      const approvedLater = asked.find(r => r.status === 'APPROVED' && !permission);
+      if (!permission && (!earlyReason || earlyReason.length < 3)) {
+        const why = approvedLater
+          ? ` Your approved permission is from ${localClock(approvedLater.checkOutAt!, shift.timezone)} — to leave before that, give a reason.`
+          : pendingPermission ? ' Your early check-out request is still waiting for approval — to leave now, give a reason.' : '';
+        const err = new AppError(428, `You're checking out ${fmtMinutes(earlyBy)} before your shift ends at ${shift.shiftEnd}.${why || ' Please give a reason — it goes to your manager, team lead and HR.'}`);
+        (err as any).code = 'EARLY_CHECKOUT_REASON';
+        throw err;
+      }
     }
+    const savedReason = permission ? `Approved early check-out: ${permission.reason}` : earlyReason;
 
     // By default the check-out rule is recorded but not enforced — an employee
     // who legitimately leaves the office (client visit, end of day from home)
@@ -253,7 +272,7 @@ export async function checkOut(req: AuthRequest, res: Response, next: NextFuncti
       where: { id: openSession.id },
       data: {
         checkOutAt: now, checkOutLat: lat, checkOutLng: lng, checkOutIp: v.ip,
-        ...(earlyBy ? { earlyCheckoutReason: earlyReason!, earlyCheckoutMinutes: earlyBy } : {}),
+        ...(earlyBy ? { earlyCheckoutReason: savedReason!, earlyCheckoutMinutes: earlyBy } : {}),
         checkOutLocationOk: v.locationOk, checkOutNetworkOk: v.networkOk,
         checkOutFaceOk: v.faceOk, checkOutFaceDistance: v.faceDistance, checkOutPassed: v.passed,
         checkOutSource: 'SELF', outsideSince: null,
@@ -261,10 +280,10 @@ export async function checkOut(req: AuthRequest, res: Response, next: NextFuncti
       },
     });
 
-    logAction(userId, 'UPDATE', 'AttendanceRecord', record.id, { action: 'check_out', passed: v.passed, faceVerified: v.faceOk ?? undefined, ...(earlyBy ? { earlyMinutes: earlyBy } : {}) });
+    logAction(userId, 'UPDATE', 'AttendanceRecord', record.id, { action: 'check_out', passed: v.passed, faceVerified: v.faceOk ?? undefined, ...(earlyBy ? { earlyMinutes: earlyBy, ...(permission ? { permissionId: permission.id } : {}) } : {}) });
     await recordCheckInCrossing(orgId, userId, record.id, v, lat, lng, 'CHECK_OUT');
     sseManager.broadcastAll(orgId, SSEEvent.ATTENDANCE_UPDATED, { userId, type: 'check_out' });
-    if (earlyBy) {
+    if (earlyBy && !permission) {
       // Tell the reporting manager, team lead(s) and HR, with the reason.
       const me = await prisma.user.findUnique({ where: { id: userId }, select: { name: true } });
       const recipients = await attendanceAlertRecipients(orgId, userId);

@@ -2,6 +2,9 @@
 //   MISSED_PUNCH — forgot to check in/out; approval creates or fixes the session
 //   WFH          — worked from home; approval makes a no-punch day count as WFH
 //   ON_DUTY      — client visit / travel; approval makes a no-punch day PRESENT
+//   EARLY_CHECKOUT — permission to leave before the shift ends (sent to the
+//                  reporting manager and HR); once approved, checking out from
+//                  the approved time needs no reason (see checkOut)
 // Deciders: anyone above the requester (Employee.managerId chain), or an
 // org-wide approver (hr.attendance.update at ALL). Nobody decides their own.
 import { Response, NextFunction } from 'express';
@@ -16,12 +19,13 @@ import { isMissingTable } from '../../../utils/designationLadder';
 import { createNotification } from '../../notifications/notifications.controller';
 import { computeDays, audit, parseDateOnly, dateKey, countLeaveDays, todayIn, userTimezone } from '../../../utils/attendanceRegister';
 import { approverAccess, teamUserIds, reportingManager, orgWideApprovers } from '../../../utils/reportingLine';
+import { attendanceAlertRecipients, localClock } from '../../../utils/attendanceAlerts';
 
 const NOT_MIGRATED = 'Attendance requests are not set up on this database yet — run the latest migration.';
 const DAY = 86_400_000;
 const MAX_PAST_DAYS = 60;
 const MAX_FUTURE_DAYS = 60;
-const LABEL: Record<string, string> = { MISSED_PUNCH: 'missed punch', WFH: 'work from home', ON_DUTY: 'on duty', COMP_OFF: 'comp-off' };
+const LABEL: Record<string, string> = { MISSED_PUNCH: 'missed punch', WFH: 'work from home', ON_DUTY: 'on duty', COMP_OFF: 'comp-off', EARLY_CHECKOUT: 'early check-out' };
 
 function guard(fn: (req: AuthRequest, res: Response) => Promise<unknown>) {
   return (req: AuthRequest, res: Response, next: NextFunction) =>
@@ -34,7 +38,7 @@ const include = {
 };
 
 const CreateSchema = z.object({
-  type: z.enum(['MISSED_PUNCH', 'WFH', 'ON_DUTY', 'COMP_OFF']),
+  type: z.enum(['MISSED_PUNCH', 'WFH', 'ON_DUTY', 'COMP_OFF', 'EARLY_CHECKOUT']),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   checkInAt: z.string().datetime().nullable().optional(),
   checkOutAt: z.string().datetime().nullable().optional(),
@@ -82,6 +86,15 @@ export const createRequest = guard(async (req, res) => {
   } else {
     const { days } = await countLeaveDays(orgId, userId, date, date, false);
     if (days === 0) throw new AppError(400, "That's a weekly off or holiday — no request is needed");
+    if (data.type === 'EARLY_CHECKOUT') {
+      // Asked in advance: today or a later day, with the time they plan to leave.
+      if (ageDays > 0) throw new AppError(400, 'Early check-out permission is asked in advance — pick today or a later date');
+      checkOutAt = data.checkOutAt ? new Date(data.checkOutAt) : null;
+      if (!checkOutAt) throw new AppError(400, 'Give the time you plan to leave');
+      const lo = date.getTime() - 12 * 3_600_000, hi = date.getTime() + 36 * 3_600_000;
+      if (checkOutAt.getTime() < lo || checkOutAt.getTime() > hi) throw new AppError(400, 'The leaving time must be on the day you picked');
+      if (checkOutAt.getTime() < Date.now() - 15 * 60_000) throw new AppError(400, 'That time has already passed — give the time you plan to leave');
+    }
   }
 
   const leave = await prisma.leaveRequest.findFirst({
@@ -103,12 +116,19 @@ export const createRequest = guard(async (req, res) => {
   sseManager.broadcastAll(orgId, SSEEvent.ATTENDANCE_UPDATED, { userId, type: 'request' });
 
   const manager = await reportingManager(orgId, userId);
-  const to = manager ? [{ id: manager.userId }] : await orgWideApprovers(orgId, 'hr.attendance.update');
+  let to = manager ? [{ id: manager.userId }] : await orgWideApprovers(orgId, 'hr.attendance.update');
+  let title = `${request.user.name} asked for ${LABEL[data.type]} on ${data.date}`;
+  if (data.type === 'EARLY_CHECKOUT') {
+    // Goes to the reporting manager, team lead(s) and HR together — any of them can approve.
+    const seen = new Set<string>();
+    to = [...to, ...(await attendanceAlertRecipients(orgId, userId)).map(r => ({ id: r.userId }))].filter(m => !seen.has(m.id) && !!seen.add(m.id));
+    title = `${request.user.name} asks to leave early at ${localClock(checkOutAt!, await userTimezone(orgId, userId))} on ${data.date}`;
+  }
   for (const m of to) {
     if (m.id === userId) continue;
     createNotification({
       orgId, userId: m.id, type: 'ATTENDANCE_REQUEST',
-      title: `${request.user.name} asked for ${LABEL[data.type]} on ${data.date}`,
+      title,
       body: `${data.reason.slice(0, 140)} — open Attendance → Approvals.`,
       entityType: 'ATTENDANCE_REQUEST', entityId: request.id,
     }).catch(() => {});

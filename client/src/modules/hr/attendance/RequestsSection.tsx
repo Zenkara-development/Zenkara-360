@@ -1,4 +1,4 @@
-// Missed punch / WFH / on-duty requests: the employee's own list + a form,
+// Missed punch / WFH / on-duty / early check-out requests: the employee's own list + a form,
 // and the approvals queue for whoever is above them (or HR / admins).
 import { useState } from 'react';
 import { ClipboardCheck, Plus, Check, X, Clock3, CheckCircle2 } from 'lucide-react';
@@ -16,9 +16,9 @@ const todayKey = () => { const d = new Date(); const p = (n: number) => String(n
 /** "2026-12-03" + "09:30" in the browser's time zone → ISO */
 const toIso = (date: string, time: string) => (time ? new Date(`${date}T${time}`).toISOString() : null);
 
-function RequestModal({ onClose }: { onClose: () => void }) {
+export function RequestModal({ onClose, initialType = 'MISSED_PUNCH' }: { onClose: () => void; initialType?: AttendanceRequestType }) {
   const create = useCreateAttendanceRequest();
-  const [type, setType] = useState<AttendanceRequestType>('MISSED_PUNCH');
+  const [type, setType] = useState<AttendanceRequestType>(initialType);
   const [date, setDate] = useState(todayKey());
   const [inTime, setInTime] = useState('');
   const [outTime, setOutTime] = useState('');
@@ -31,7 +31,7 @@ function RequestModal({ onClose }: { onClose: () => void }) {
     // Check-out past midnight (night shift): roll to the next day.
     if (inTime && outTime && outTime <= inTime && checkOutAt) checkOutAt = new Date(new Date(checkOutAt).getTime() + 86_400_000).toISOString();
     create.mutate(
-      { type, date, reason, ...(type === 'MISSED_PUNCH' ? { checkInAt: toIso(date, inTime), checkOutAt } : {}) },
+      { type, date, reason, ...(type === 'MISSED_PUNCH' ? { checkInAt: toIso(date, inTime), checkOutAt } : type === 'EARLY_CHECKOUT' ? { checkOutAt: toIso(date, outTime) } : {}) },
       { onSuccess: onClose, onError: err => setError(errText(err, 'Could not send the request.')) },
     );
   }
@@ -40,7 +40,7 @@ function RequestModal({ onClose }: { onClose: () => void }) {
     <Modal open onClose={onClose} title="New attendance request" icon={<ClipboardCheck size={16} />}
       footer={<>
         <Button variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button onClick={submit} loading={create.isPending} disabled={!date || reason.trim().length < 3 || (type === 'MISSED_PUNCH' && !inTime && !outTime)}>Send to manager</Button>
+        <Button onClick={submit} loading={create.isPending} disabled={!date || reason.trim().length < 3 || (type === 'MISSED_PUNCH' && !inTime && !outTime) || (type === 'EARLY_CHECKOUT' && !outTime)}>{type === 'EARLY_CHECKOUT' ? 'Send to manager & HR' : 'Send to manager'}</Button>
       </>}>
       <div className="space-y-4">
         {error && <Alert tone="danger">{error}</Alert>}
@@ -50,10 +50,11 @@ function RequestModal({ onClose }: { onClose: () => void }) {
             <option value="WFH">I worked from home</option>
             <option value="ON_DUTY">I was on duty outside (client visit, travel…)</option>
             <option value="COMP_OFF">I worked on a holiday / weekly off (comp-off)</option>
+            <option value="EARLY_CHECKOUT">I need to leave early (early check-out permission)</option>
           </Select>
         </Field>
         <Field label="Date">
-          <Input type="date" value={date} max={type === 'MISSED_PUNCH' || type === 'COMP_OFF' ? todayKey() : undefined} onChange={e => setDate(e.target.value)} />
+          <Input type="date" value={date} min={type === 'EARLY_CHECKOUT' ? todayKey() : undefined} max={type === 'MISSED_PUNCH' || type === 'COMP_OFF' ? todayKey() : undefined} onChange={e => setDate(e.target.value)} />
         </Field>
         {type === 'MISSED_PUNCH' && (
           <div className="grid grid-cols-2 gap-3">
@@ -65,6 +66,11 @@ function RequestModal({ onClose }: { onClose: () => void }) {
             </Field>
           </div>
         )}
+        {type === 'EARLY_CHECKOUT' && (<>
+          <Field label="I plan to leave at" hint="Once your manager or HR approves, you can check out from this time without giving a reason.">
+            <Input type="time" value={outTime} onChange={e => setOutTime(e.target.value)} />
+          </Field>
+        </>)}
         {type === 'COMP_OFF' && <p className="text-xs text-fg-muted">Your sessions that day must be recorded (raise a missed punch first if one is missing). Approval adds 1 day of comp-off leave for a full day's work, ½ for a half day.</p>}
         <Field label="Reason">
           <Textarea rows={3} value={reason} onChange={e => setReason(e.target.value)} placeholder="A line for your manager" />
@@ -88,7 +94,7 @@ function RequestLine({ r, showUser, actions }: { r: AttendanceRequest; showUser?
             <StatusBadge value={r.status} map={approvalStatusVariant} dot />
           </div>
           <p className="text-xs text-fg-muted mt-1 tabular-nums">
-            {date(r.date)}{r.type === 'MISSED_PUNCH' ? ` · in ${t(r.checkInAt)} · out ${t(r.checkOutAt)}` : ''}
+            {date(r.date)}{r.type === 'MISSED_PUNCH' ? ` · in ${t(r.checkInAt)} · out ${t(r.checkOutAt)}` : r.type === 'EARLY_CHECKOUT' ? ` · leaving at ${t(r.checkOutAt)}` : ''}
           </p>
           <p className="text-xs text-fg-subtle mt-0.5">{r.reason}</p>
           {r.decider && r.status !== 'PENDING' && (
@@ -112,7 +118,7 @@ export function MyAttendanceRequests() {
     <Card>
       <CardHeader
         title="Corrections & requests"
-        subtitle="Missed a punch, worked from home or were out on duty? Ask here — your manager approves."
+        subtitle="Missed a punch, worked from home, out on duty or need to leave early? Ask here — your manager or HR approves."
         className="mb-3"
         actions={<Button icon={<Plus size={14} />} onClick={() => setOpen(true)}>New request</Button>}
       />
@@ -143,7 +149,7 @@ export function AttendanceRequestApprovals({ orgWide }: { orgWide: boolean }) {
     <div className="space-y-5">
       {err && <Alert tone="danger">{err}</Alert>}
       <Card>
-        <CardHeader title={`Waiting for you (${pending.length})`} icon={<Clock3 size={14} />} subtitle="Approving a missed punch adds the session; WFH and on-duty days count as worked." className="mb-3" />
+        <CardHeader title={`Waiting for you (${pending.length})`} icon={<Clock3 size={14} />} subtitle="Approving a missed punch adds the session; WFH and on-duty days count as worked; an approved early check-out needs no reason at check-out." className="mb-3" />
         {isLoading ? <SkeletonTable rows={3} /> : isError ? <Alert tone="warning">{errText(error, 'Requests are unavailable right now.')}</Alert> : pending.length === 0 ? (
           <EmptyState compact icon={<CheckCircle2 />} title="All caught up" description="No attendance requests are waiting on you." />
         ) : (

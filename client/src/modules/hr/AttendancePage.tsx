@@ -7,7 +7,7 @@ import {
   PageHeader, PageBody, Card, CardHeader, Tabs, Button, Badge, Alert, Avatar,
   DataTable, EmptyState, PastelStatCard, InlineSpinner, Modal, Textarea, Field,
 } from '../../shared/components';
-import { useMyPolicy } from '../../api/attendanceAdmin';
+import { useMyPolicy, useAttendanceRequests } from '../../api/attendanceAdmin';
 import {
   LogIn, LogOut, MapPin, Users, Clock, ScanFace, LocateFixed,
   UserCheck, UserX, Plane, CalendarDays, ClipboardCheck,
@@ -18,7 +18,7 @@ import { useMyFaceState, useSubmitFaceReenrollment, type EffectiveFaceStatus } f
 import { useMyLocation, useReportMyLocation } from '../../api/attendanceGeofence';
 import { formatDistance } from '../../shared/geo';
 import { RegisterSection } from './attendance/RegisterSection';
-import { MyAttendanceRequests, AttendanceRequestApprovals } from './attendance/RequestsSection';
+import { MyAttendanceRequests, AttendanceRequestApprovals, RequestModal } from './attendance/RequestsSection';
 const LiveMap = lazy(() => import('./LiveMap').then(m => ({ default: m.LiveMap })));
 const OfficeMap = lazy(() => import('./OfficeMap').then(m => ({ default: m.OfficeMap })));
 
@@ -168,6 +168,9 @@ function CheckInWidget() {
   const [face, setFace] = useState<{ mode: 'enrol' | 'verify'; action: 'in' | 'out' } | null>(null);
   /** The early check-out dialog: minutes early (null = the server asked) and the typed reason. */
   const [early, setEarly] = useState<{ minutes: number | null; reason: string; message?: string } | null>(null);
+  /** Early check-out permissions the person asked for (approved ones skip the reason). */
+  const { data: myRequests } = useAttendanceRequests('mine');
+  const [askEarly, setAskEarly] = useState(false);
   /** The reason given for this check-out, sent with it (also after a face capture). */
   const [earlyReason, setEarlyReason] = useState<string | null>(null);
   /** Shown after a check-in when it was late and the group uses late warnings. */
@@ -185,6 +188,13 @@ function CheckInWidget() {
   const totalMinutesToday = sumWorkedMinutes(todaysSessions, now);
   const enrolled = !!policy?.myEnrollment;
   const ruleFor = (action: 'in' | 'out') => (action === 'in' ? policy?.checkInRule : policy?.checkOutRule);
+  // Today's early check-out permission (the open session's day), if any.
+  const sessionDay = openSession?.date.slice(0, 10) ?? today;
+  const earlyRequests = (myRequests || []).filter(r => r.type === 'EARLY_CHECKOUT' && r.date === sessionDay && (r.status === 'APPROVED' || r.status === 'PENDING'));
+  const approvedEarly = earlyRequests.find(r => r.status === 'APPROVED') ?? null;
+  const pendingEarly = earlyRequests.find(r => r.status === 'PENDING') ?? null;
+  /** Approved and its time has come (15 minutes' grace, same as the server). */
+  const earlyPermitted = (at: Date) => !!approvedEarly && (!approvedEarly.checkOutAt || new Date(approvedEarly.checkOutAt).getTime() - 15 * 60_000 <= at.getTime());
   const needsLocation = (action: 'in' | 'out') => { const r = ruleFor(action); return !r || r.location || r.network; };
 
   async function postCheck(action: 'in' | 'out', extra: Record<string, unknown> = {}) {
@@ -206,7 +216,7 @@ function CheckInWidget() {
   async function handle(action: 'in' | 'out', reason: string | null = earlyReason) {
     setError('');
     // Leaving early: ask for the reason first (the server enforces it too).
-    if (action === 'out' && !reason && shift?.earlyCheckoutReasonEnabled) {
+    if (action === 'out' && !reason && shift?.earlyCheckoutReasonEnabled && !earlyPermitted(new Date())) {
       const mins = minutesBeforeShiftEnd(shift, new Date());
       if (mins > (shift.earlyCheckoutReasonMinutes ?? 10)) { setEarly({ minutes: mins, reason: '' }); return; }
     }
@@ -341,6 +351,12 @@ function CheckInWidget() {
                 ? <>You're leaving <b>{fmtMins(early.minutes)}</b> before your shift ends at <b>{shift.shiftEnd}</b>.</>
                 : early.message ?? "You're leaving before your shift ends."}
             </p>
+            {approvedEarly && !earlyPermitted(new Date()) && approvedEarly.checkOutAt && (
+              <Alert tone="info">Your early check-out is approved from <b>{fmtTime(approvedEarly.checkOutAt)}</b>. To leave before that, give a reason.</Alert>
+            )}
+            {!approvedEarly && pendingEarly && (
+              <Alert tone="warning">Your request to leave at <b>{pendingEarly.checkOutAt ? fmtTime(pendingEarly.checkOutAt) : '—'}</b> is still waiting for approval. To leave now, give a reason.</Alert>
+            )}
             <p className="text-xs text-fg-subtle">Your reason is sent to your reporting manager, team lead and HR.</p>
             <div className="flex flex-wrap gap-1.5">
               {EARLY_REASONS.map(r => <Button key={r} size="xs" variant={early.reason === r ? 'primary' : 'secondary'} onClick={() => setEarly({ ...early, reason: r })}>{r}</Button>)}
@@ -348,9 +364,18 @@ function CheckInWidget() {
             <Field label="Reason">
               <Textarea rows={3} maxLength={500} autoFocus value={early.reason} placeholder="Why are you leaving early?" onChange={e => setEarly({ ...early, reason: e.target.value })} />
             </Field>
+            {!approvedEarly && !pendingEarly && (
+              <p className="text-xs text-fg-muted">
+                Planning ahead?{' '}
+                <button type="button" className="text-accent hover:underline" onClick={() => { setEarly(null); setAskEarly(true); }}>Ask your manager and HR for permission</button>
+                {' '}— once approved, you won't need a reason at check-out.
+              </p>
+            )}
           </div>
         </Modal>
       )}
+
+      {askEarly && <RequestModal initialType="EARLY_CHECKOUT" onClose={() => setAskEarly(false)} />}
 
       {face && (
         <FaceCaptureModal

@@ -15,6 +15,14 @@ This adds the `schedules` table and the `phone` / `notify_number` columns descri
 
 ---
 
+## Attendance: early check-out permission
+
+- Employees can ask in advance to leave early: Attendance → Corrections & requests → New request → "I need to leave early", with the date (today or later), the time they plan to leave and a reason.
+- The request goes to the reporting manager, team lead(s) and HR together. The manager (or anyone above them) or HR approves or rejects it under Approvals.
+- Once approved, checking out from the approved time (15 minutes' grace) needs no reason, and nobody is alerted again. The session is marked "Approved early check-out: <reason>".
+- If the request is still pending, was rejected, or was never sent, check-out asks for a reason as before. The dialog says when a request is still waiting, and links to asking for permission.
+- Database: migration `20261209100000_early_checkout_request` adds the `EARLY_CHECKOUT` request type (additive only).
+
 ## Deploy: automatic on every push to main
 
 - Pushing to `main` now builds the app on GitHub and deploys it to https://360.zenkara.in (workflow `.github/workflows/deploy.yml`).

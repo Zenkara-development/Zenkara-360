@@ -4092,6 +4092,9 @@ enum AttendanceRequestType {
   ON_DUTY
   /// Worked on a holiday / weekly off; approval credits comp-off leave
   COMP_OFF
+  /// Permission to leave before the shift ends; checkOutAt = when they plan to leave.
+  /// Once approved, checking out from that time needs no reason.
+  EARLY_CHECKOUT
 }
 
 enum AttendanceRequestStatus {
@@ -4107,7 +4110,7 @@ model AttendanceRequest {
   userId       String                  @map("user_id")
   type         AttendanceRequestType
   date         DateTime                @db.Date
-  /// MISSED_PUNCH only: the times the person says they came and left
+  /// MISSED_PUNCH: the times the person says they came and left. EARLY_CHECKOUT: checkOutAt = planned leaving time
   checkInAt    DateTime?               @map("check_in_at")
   checkOutAt   DateTime?               @map("check_out_at")
   reason       String
